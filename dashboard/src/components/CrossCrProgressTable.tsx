@@ -197,7 +197,13 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
                     // 受注・完了行は天地130%(py-1.5の行≒32pxに対し≒42px)
                     const cellPy = metric.highlight ? "py-[11px]" : "py-1.5";
                     const totalCol = totalRow[crIndex];
-                    const total = metric.render(totalCol);
+                    // 合計列の達成率行は当月達成率が無い(—)ため、累計(%)を本体の数字として出し、
+                    // 下の小さい累計表示は出さない(ユーザー確定2026-12-02)。赤字判定は従来の累計表示と同じく付けない
+                    const totalCumulative = metric.cumulative?.(totalCol);
+                    const total =
+                      totalCumulative === undefined
+                        ? metric.render(totalCol)
+                        : { text: totalCumulative === null ? "—" : formatPercentTrunc(totalCumulative) };
                     return (
                       <tr key={metric.key} className={rowBorder}>
                         {metricIndex === 0 && (
@@ -241,7 +247,6 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
                           style={total.color ? { color: total.color } : undefined}
                         >
                           {total.text}
-                          {metric.cumulative && <CumulativeNote value={metric.cumulative(totalCol)} />}
                         </td>
                       </tr>
                     );

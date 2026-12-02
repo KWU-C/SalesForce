@@ -23,10 +23,19 @@ function truncPercent1(rate: number): number {
   return Math.trunc(Number((rate * 10).toFixed(6))) / 10 || 0;
 }
 
+/** 受注・完了を別々の表にする(ユーザー確定2026-12-02: 以前は1枚の表に受注・完了の両方を並べていた) */
+export type CrossCrTableSeries = "order" | "completed";
+
+const TABLE_TITLE: Record<CrossCrTableSeries, string> = {
+  order: "CR横断 月次・累積進捗（受注）",
+  completed: "CR横断 月次・累積進捗（完了）",
+};
+
 interface CrossCrProgressTableProps {
   progressByCr: CrProgress[];
   currentMonth: number;
   term: number;
+  series: CrossCrTableSeries;
 }
 
 function statusColor(rate: number): string | undefined {
@@ -126,19 +135,21 @@ function cellBackground(banded: boolean, cream: boolean): string {
 
 /**
  * CR1・CR2・CR3(50期以降はCR4まで)を縦方向に並べたCR横断進捗表。
- * 縦軸=CR×項目(目標/受注/達成率(累計を内包)/完了/達成率(累計を内包))、横軸=月(9月〜8月)+合計。
- * 上部のCRタブ(全社/CR1/CR2/CR3)の選択状態には連動しない（常にCR横断で1枚だけ表示する）。
+ * 縦軸=CR×項目(目標/受注または完了/達成率(累計を内包))、横軸=月(9月〜8月)+合計。
+ * seriesで受注の表・完了の表を切り替え、画面には2枚並べる(ユーザー確定2026-12-02)。
+ * 上部のCRタブ(全社/CR1/CR2/CR3)の選択状態には連動しない（常にCR横断で表示する）。
  * データはprogressByCrをそのまま渡し、表専用のSalesforce取得・集計は行わない
  * （features/sales-progress/crossCrProgress.tsで既存のsummarizePeriodを再利用）。
  */
-export function CrossCrProgressTable({ progressByCr, currentMonth, term }: CrossCrProgressTableProps) {
+export function CrossCrProgressTable({ progressByCr, currentMonth, term, series }: CrossCrProgressTableProps) {
   const { monthRows, totalRow } = buildCrossCrProgress(progressByCr, currentMonth, term);
   const crossCrList = getCrossCrList(term);
+  const metricRows = METRIC_ROWS.filter((m) => m.series === "target" || m.series === series);
 
   return (
     <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-1)]">
       <div className="flex items-baseline justify-between border-b border-[var(--border-hairline)] px-4 py-3">
-        <h3 className="text-sm font-medium text-[var(--text-secondary)]">CR横断 月次・累積進捗</h3>
+        <h3 className="text-sm font-medium text-[var(--text-secondary)]">{TABLE_TITLE[series]}</h3>
         <span className="text-xs text-[var(--text-muted)]">単位：千円</span>
       </div>
       <div className="overflow-x-auto">
@@ -171,7 +182,7 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term }: Cross
               const stickyBg = "bg-[var(--surface-1)]";
               return (
                 <Fragment key={cr.id}>
-                  {METRIC_ROWS.map((metric, metricIndex) => {
+                  {metricRows.map((metric, metricIndex) => {
                     const rowBorder =
                       metricIndex === 0
                         ? "border-t-2 border-[var(--baseline)]"
@@ -191,7 +202,7 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term }: Cross
                       <tr key={metric.key} className={rowBorder}>
                         {metricIndex === 0 && (
                           <td
-                            rowSpan={METRIC_ROWS.length}
+                            rowSpan={metricRows.length}
                             className={`sticky left-0 z-10 w-[3.5rem] min-w-[3.5rem] px-3 py-1.5 align-top font-medium text-[var(--text-primary)] ${stickyBg}`}
                           >
                             {cr.label}

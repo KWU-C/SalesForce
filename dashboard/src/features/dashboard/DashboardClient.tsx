@@ -179,7 +179,8 @@ export function DashboardClient({
         <>
           <hr className="mt-[76px] border-t-2 border-[var(--baseline)]" />
 
-          <CrossCrProgressTable progressByCr={progressByCr} currentMonth={currentMonth} term={term} />
+          <CrossCrProgressTable progressByCr={progressByCr} currentMonth={currentMonth} term={term} series="order" />
+          <CrossCrProgressTable progressByCr={progressByCr} currentMonth={currentMonth} term={term} series="completed" />
 
           <div>
             <h3 className="mb-4 text-sm font-medium text-[var(--text-secondary)]">

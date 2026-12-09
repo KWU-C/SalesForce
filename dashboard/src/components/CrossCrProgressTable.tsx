@@ -6,6 +6,7 @@ import {
   type CrossCrColumn,
 } from "@/features/sales-progress/crossCrProgress";
 import { formatThousandYen } from "@/utils/format";
+import { RateGauge } from "./RateGauge";
 
 /** 累計%は小数点以下を切り捨てて整数で出す(ユーザー確定2026-11-01)。
  * マイナスは0側へ切り捨てる(-3.4%→-3%) */
@@ -127,6 +128,16 @@ function CumulativeNote({ value }: { value: number | null }) {
   );
 }
 
+/** 受注・完了の2枚の表で合計列の位置が揃うよう、列幅を固定する(ユーザー確定2026-12-09)。
+ * 以前は自動幅で、数字の桁により月列の幅が表ごとに変わり合計列がずれていた */
+const COL_WIDTH = {
+  cr: "w-[3.5rem]",
+  item: "w-[3.75rem]",
+  month: "w-[4.25rem]",
+  total: "w-[5rem]",
+  gauge: "w-[4.5rem]",
+};
+
 const MONTH_BAND_BG = "bg-[var(--gridline)]/50";
 function cellBackground(banded: boolean, cream: boolean): string {
   if (cream) return banded ? "bg-[#ece2bf]" : "bg-[#fdf3d0]";
@@ -153,7 +164,16 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
         <span className="text-xs text-[var(--text-muted)]">単位：千円</span>
       </div>
       <div className="overflow-x-auto">
-        <table className="text-sm tabular-nums">
+        <table className="table-fixed text-sm tabular-nums">
+          <colgroup>
+            <col className={COL_WIDTH.cr} />
+            <col className={COL_WIDTH.item} />
+            {monthRows.map((row) => (
+              <col key={row.month} className={COL_WIDTH.month} />
+            ))}
+            <col className={COL_WIDTH.total} />
+            <col className={COL_WIDTH.gauge} />
+          </colgroup>
           <thead>
             <tr className="text-xs text-[var(--text-muted)]">
               <th className="sticky left-0 z-10 bg-[var(--surface-1)] px-3 py-1.5 text-left font-normal">
@@ -175,6 +195,8 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
               <th className={`border-l-2 border-[var(--baseline)] px-2 py-1.5 text-right font-medium text-[var(--text-secondary)] ${MONTH_BAND_BG}`}>
                 合計
               </th>
+              {/* 合計の右の白場: 累計達成率のミニゲージ(バーのみ、ユーザー確定2026-12-09) */}
+              <th aria-hidden />
             </tr>
           </thead>
           <tbody>
@@ -247,6 +269,9 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
                           style={total.color ? { color: total.color } : undefined}
                         >
                           {total.text}
+                        </td>
+                        <td className="px-3 align-middle">
+                          {totalCumulative !== undefined && <RateGauge rate={totalCumulative} />}
                         </td>
                       </tr>
                     );

@@ -129,14 +129,10 @@ function CumulativeNote({ value }: { value: number | null }) {
 }
 
 /** 受注・完了の2枚の表で合計列の位置が揃うよう、列幅を固定する(ユーザー確定2026-12-09)。
- * 以前は自動幅で、数字の桁により月列の幅が表ごとに変わり合計列がずれていた */
-const COL_WIDTH = {
-  cr: "w-[3.5rem]",
-  item: "w-[3.75rem]",
-  month: "w-[4.25rem]",
-  total: "w-[5rem]",
-  gauge: "w-[4.5rem]",
-};
+ * 以前は自動幅で、数字の桁(213.4%など)により月列の幅が表ごとに変わり合計列がずれていた。
+ * table-layout: fixed は表の幅が指定されているときだけ効くため、列幅の合計を表の幅にする。
+ * 合計68.5rem(1096px)で、max-w-6xlの画面(表の枠内≒1099px)に横スクロールなしで収まる */
+const COL_REM = { cr: 3.5, item: 3.75, month: 4.375, total: 4.75, gauge: 4 };
 
 const MONTH_BAND_BG = "bg-[var(--gridline)]/50";
 function cellBackground(banded: boolean, cream: boolean): string {
@@ -164,15 +160,20 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
         <span className="text-xs text-[var(--text-muted)]">単位：千円</span>
       </div>
       <div className="overflow-x-auto">
-        <table className="table-fixed text-sm tabular-nums">
+        <table
+          className="table-fixed text-sm tabular-nums"
+          style={{
+            width: `${COL_REM.cr + COL_REM.item + COL_REM.month * monthRows.length + COL_REM.total + COL_REM.gauge}rem`,
+          }}
+        >
           <colgroup>
-            <col className={COL_WIDTH.cr} />
-            <col className={COL_WIDTH.item} />
+            <col style={{ width: `${COL_REM.cr}rem` }} />
+            <col style={{ width: `${COL_REM.item}rem` }} />
             {monthRows.map((row) => (
-              <col key={row.month} className={COL_WIDTH.month} />
+              <col key={row.month} style={{ width: `${COL_REM.month}rem` }} />
             ))}
-            <col className={COL_WIDTH.total} />
-            <col className={COL_WIDTH.gauge} />
+            <col style={{ width: `${COL_REM.total}rem` }} />
+            <col style={{ width: `${COL_REM.gauge}rem` }} />
           </colgroup>
           <thead>
             <tr className="text-xs text-[var(--text-muted)]">
@@ -185,7 +186,7 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
               {monthRows.map((row, monthIndex) => (
                 <th
                   key={row.month}
-                  className={`px-2 py-1.5 text-right font-medium ${monthIndex % 2 === 0 ? MONTH_BAND_BG : ""} ${
+                  className={`px-1.5 py-1.5 text-right font-medium ${monthIndex % 2 === 0 ? MONTH_BAND_BG : ""} ${
                     row.isCurrentMonth ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                   }`}
                 >
@@ -252,7 +253,7 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
                           return (
                             <td
                               key={row.month}
-                              className={`px-2 ${cellPy} text-right ${cellBg} ${cellWeight} ${
+                              className={`px-1.5 ${cellPy} text-right ${cellBg} ${cellWeight} ${
                                 mutedNumber ? "text-[var(--text-secondary)]" : ""
                               }`}
                               style={v.color ? { color: v.color } : undefined}
@@ -270,7 +271,7 @@ export function CrossCrProgressTable({ progressByCr, currentMonth, term, series 
                         >
                           {total.text}
                         </td>
-                        <td className="px-3 align-middle">
+                        <td className="px-2 align-middle">
                           {totalCumulative !== undefined && <RateGauge rate={totalCumulative} />}
                         </td>
                       </tr>

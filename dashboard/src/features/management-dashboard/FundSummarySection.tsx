@@ -344,9 +344,11 @@ function ScheduleTable({ items, caption }: { items: ReferenceScheduledPayment[];
                 <span className="block text-xs text-[var(--text-secondary)]">{i.targetPeriod}</span>
                 <span className="mt-0.5 block max-w-xl text-xs leading-relaxed text-[var(--text-muted)]">{`出所：${i.source}。${i.basis}`}</span>
               </td>
-              <td className={tdLeft}>
-                {i.payDate}
+              <td className={`${tdLeft} whitespace-normal`}>
+                {`${i.payDate}（${ymLabel(i.payDate.slice(0, 7))}支払）`}
+                {i.cautiousPayDate && i.cautiousPayDate !== i.payDate && <span className="block text-xs text-[var(--text-secondary)]">{`慎重 ${i.cautiousPayDate}`}</span>}
                 {i.dueDate && i.dueDate !== i.payDate && <span className="block text-xs text-[var(--text-muted)]">{`期限・支給日 ${i.dueDate}`}</span>}
+                {i.dateBasis && <span className="mt-0.5 block max-w-xs text-xs leading-relaxed text-[var(--text-muted)]">{`日付の根拠：${i.dateBasis}`}</span>}
               </td>
               <td className={`${td} font-semibold`}>{i.amount === null ? "金額未確定" : yen(i.amount).replace(/円$/, "")}</td>
               <td className={tdLeft}>{isProvisional(i) ? `${i.amountStatus}（暫定）` : i.amountStatus}</td>
@@ -419,7 +421,22 @@ export function PaymentScheduleSection({ record }: { record: ReferenceForecastRe
                   )
                 )}
             />
-            <p className="text-xs text-[var(--text-muted)]">{`旧方式：${record.methodComparison.legacyMethod}。前の記録との差のうち、これ以外はデータの更新による差`}</p>
+            <p className="text-xs text-[var(--text-muted)]">{`旧方式：${record.methodComparison.legacyMethod}`}</p>
+            {record.methodComparison.previous && (
+              <NoteList
+                items={[
+                  `前の記録 ${record.methodComparison.previous.id} と、今の入力に旧方式を当てた結果との差（データの更新と、旧方式で前の記録を再現できない部分が混ざる「未分解の差」。前の記録の入力は保存していないため分けられない）：`,
+                  ...record.methodComparison.previous.cases
+                    .filter((c) => c.id === "standard" || c.id === "cautious")
+                    .flatMap((c) =>
+                      c.months.map(
+                        (m) =>
+                          `${c.id === "standard" ? "標準" : "慎重"} ${ymLabel(m.month)}末：前の記録 ${yen(m.previousEnd)} → 旧方式（今の入力） ${yen(m.legacyEnd)}（未分解の差 ${yen(m.diff)}）`
+                      )
+                    ),
+                ]}
+              />
+            )}
           </div>
         )}
       </DetailsBox>

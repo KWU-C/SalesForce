@@ -165,6 +165,10 @@ export interface ReferenceScheduledPayment {
   payDate: string;
   /** 法定の納期限・支給日など(無ければ null) */
   dueDate: string | null;
+  /** 慎重ケースの出金日(標準と違うときに意味がある)。無ければ payDate と同じ */
+  cautiousPayDate?: string;
+  /** 出金日の根拠(登録済みの期日・過去の銀行引落の実績)と、標準・慎重で日付が違う理由 */
+  dateBasis?: string;
   amount: number | null;
   amountStatus: "支払済み" | "登録済み" | "確定" | "推計" | "金額未確定";
   dateStatus: "実績" | "登録済み" | "推計";
@@ -183,6 +187,14 @@ export interface ReferenceMethodComparison {
     id: string;
     months: { month: string; end: number; legacyEnd: number; diff: number; byCategoryDiff: Record<string, number> }[];
   }[];
+  /**
+   * 前の記録(同じ基準日のとき)と、今の入力に旧方式を当てた結果の差。データの更新と、旧方式で前の記録を再現できない部分が混ざる
+   * (前の記録の入力は保存していないため分けられない)。未分解の差として扱う
+   */
+  previous?: {
+    id: string;
+    cases: { id: string; months: { month: string; previousEnd: number; legacyEnd: number; diff: number; byCategoryDiff: Record<string, number> }[] }[];
+  };
 }
 
 export interface ReferencePaymentSchedule {

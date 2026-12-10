@@ -288,6 +288,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     months: string[];
     meanAmount: number;
     maxAmount: number;
+    /** 直近3か月の銀行明細の出金日 */
+    dates: string[];
   }
   const recurring: RecurringLine[] = [];
   for (const [key, ts] of byKey) {
@@ -313,6 +315,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         // 標準は月ごとの合計の中央値(賞与月の社会保険料など一時的に大きい月に引っぱられない)。慎重は中央値と直近の月の大きい方
         meanAmount: median(sums),
         maxAmount: Math.max(median(sums), latest),
+        dates: xs.map((a) => a.t.date).sort(),
       });
     }
   }
@@ -333,16 +336,24 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
 
   /** 口座振替(引落)の日: 休業日なら翌営業日(月末の引落は翌月にずれる。10/31→11/2、12/31→1/5)。
    *  慎重は、予測の最終月で翌月にずれる引落を月内(前の営業日)に置く */
-  const debitDays = (month: string, day: number, cautious: boolean): string[] => {
-    const out: string[] = [];
+  const debitDays = (month: string, day: number, cautious: boolean): { date: string; nominal: string }[] => {
+    const out: { date: string; nominal: string }[] = [];
     for (const m of [addMonths(month, -1), month]) {
       const d = day >= 31 ? lastDayOfMonth(m) : dayInMonth(m, day);
       let nb = nextBusinessDay(d);
       if (cautious && m === month && month === N && ym(nb) !== month) nb = previousBusinessDay(d);
-      if (ym(nb) === month) out.push(nb);
+      if (ym(nb) === month) out.push({ date: nb, nominal: m });
     }
     return out;
   };
+
+  // ---------- 毎月の社会保険料(口座振替) ----------
+  // 社会保険料の取引(法定福利費・預り金だけで、摘要に保険料)の支払日と、定例の出金の出金日が2回以上重なる行を社会保険料とみなす
+  const isSocialDeal = (d: RfDeal) =>
+    d.details.length > 0 && d.details.every((x) => x.accountName.includes("法定福利費") || x.accountName.includes("預り金")) && d.details.some((x) => x.description.includes("保険料"));
+  const socialPayDates = new Set(inp.expenseDeals.filter(isSocialDeal).flatMap((d) => d.payments.map((p) => p.date)));
+  const isSocialLine = (line: { dates: string[] }) => line.dates.filter((d) => socialPayDates.has(d)).length >= 2;
+  const socialPlacements: { caseId: CaseId; nominal: string; date: string; amount: number; skipped: string | null; line: string; history: string[] }[] = [];
 
   // ---------- 電子債権の取引先・入金が遅れる取引先 ----------
   const notesWallet = inp.walletables.find((w) => w.name === "受取手形・電子債権")?.id ?? null;
@@ -572,7 +583,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     // 人件費・納税の支払予定(賞与の振込・源泉所得税・社会保険料、消費税・法人税等・労働保険。2026-12-10)。
     // 登録済みの未決済の支払として既に入っているもの・支払済み・金額未確定のものは置かない
     for (const it of legacy ? [] : schedule.items) {
-      if (it.amount === null || it.amount <= 0 || it.amountStatus === "支払済み" || it.registeredInForecast) continue;
+      if (it.amount === null || it.amount <= 0 || it.amountStatus === "支払済み" || it.registeredInForecast || it.placedByRecurring) continue;
       const date = k === "慎重" ? (it.cautiousPayDate ?? it.payDate) : it.payDate;
       if (date <= BASE || !inWin(date)) continue;
       const amount = k === "慎重" ? (it.cautiousAmount ?? it.amount) : it.amount;
@@ -583,9 +594,10 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     // 定例の出金
     const regNear = (date: string) => E.filter((e) => e.group === "登録済み" && e.amount < 0 && Math.abs(daysBetween(e.date, date)) <= 3);
     for (const line of recurring) {
-      for (const date of debitDays(month, line.day, k === "慎重")) {
+      for (const { date, nominal } of debitDays(month, line.day, k === "慎重")) {
         if (!inWin(date)) continue;
         const amount = k === "慎重" ? line.maxAmount : line.meanAmount;
+        const social = isSocialLine(line);
         // 登録済みの支払と重ねない: 1件で同額に近い、または同じ分類の合計が同額に近い(借入返済の複数口など)
         const near = regNear(date);
         // 外注の支払(取引先への振込)は定例の出金(口座振替など)と同じ支払にならない。金額が近くても重ねない判定に使わない(2026-12-10:
@@ -596,6 +608,9 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         const byClass = new Map<string, number>();
         for (const e of near) if (e.pclass === "借入返済" || e.pclass === "税・社会保険") byClass.set(e.pclass, (byClass.get(e.pclass) ?? 0) + -e.amount);
         const classSum = [...byClass.values()].some((v) => Math.abs(v - amount) <= amount * 0.03);
+        if (social) {
+          socialPlacements.push({ caseId, nominal, date, amount, skipped: single || classSum ? "登録済みの支払と重なるため置かない" : null, line: line.label, history: line.dates });
+        }
         if (single || classSum) {
           if (caseId === "standard") checks.skippedRecurring.push({ month, label: line.label, amount, reason: single ? "同額に近い登録済みの支払が近い日にあるため" : "同じ分類の登録済みの支払の合計が同額に近いため" });
           continue;
@@ -604,7 +619,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       }
     }
     for (const td of timeDepositLines) {
-      for (const date of debitDays(month, td.day, false)) {
+      for (const { date } of debitDays(month, td.day, false)) {
         if (!inWin(date)) continue;
         ev(date, -td.amount, "振替:定期積立", "過去明細(定例)", "過去明細(定例。直近3か月の定期への積立)");
         ev(date, td.amount, "振替:定期積立", "過去明細(定例)", "過去明細(定例。直近3か月の定期への積立)", "定期");
@@ -712,6 +727,50 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         : [];
     return { id: caseId, label: CASES[caseId].label, ...(missingOutflows.length > 0 ? { missingOutflows } : {}), months };
   });
+
+  // 毎月の社会保険料を支払予定の一覧にも出す(対象月と支払月を分ける。予測には定例の出金として既に入っているため置き直さない)
+  if (!legacy) {
+    for (const nominal of [...new Set(socialPlacements.map((p) => p.nominal))].sort()) {
+      const std = socialPlacements.find((p) => p.caseId === "standard" && p.nominal === nominal) ?? null;
+      const cau = socialPlacements.find((p) => p.caseId === "cautious" && p.nominal === nominal) ?? null;
+      const any = std ?? cau;
+      if (!any) continue;
+      const nominalDue = nextBusinessDay(lastDayOfMonth(nominal));
+      const reg = inp.expenseDeals.filter((d) => isSocialDeal(d) && asof(d) > 0 && ym(d.issueDate) === nominal && Number(d.issueDate.slice(8, 10)) > 15);
+      const regSum = reg.reduce((s2, d) => s2 + asof(d), 0);
+      const regDue = reg.find((d) => d.dueDate)?.dueDate ?? null;
+      const histText = any.history.join("・");
+      const stdDate = std?.date ?? nominalDue;
+      schedule.items.push({
+        id: `monthlySocialInsurance-${nominal}`,
+        kind: "社会保険料",
+        category: "出金:定例(過去の銀行明細)",
+        label: "毎月の社会保険料（本人負担＋会社負担、口座振替）",
+        targetPeriod: `${monthLabel(addMonths(nominal, -1))}分の保険料（${monthLabel(nominal)}末納付）`,
+        payDate: stdDate,
+        dueDate: lastDayOfMonth(nominal),
+        cautiousPayDate: cau?.date ?? stdDate,
+        amount: std?.amount ?? cau?.amount ?? null,
+        amountStatus: "推計",
+        dateStatus: "推計",
+        source: `過去の銀行明細の口座振替（${any.line}、${histText}）の中央値${reg.length > 0 ? `。${monthLabel(nominal)}発生の登録済み取引${reg.length}件 ${regSum.toLocaleString("ja-JP")}円（期日${regDue ?? "なし"}）あり` : ""}`,
+        basis: `慎重は直近の月との大きい方 ${(cau?.amount ?? 0).toLocaleString("ja-JP")}円`,
+        dateBasis: `引落日は過去の銀行明細の実績（${histText}：月末、休業日は翌営業日）に合わせる${
+          regDue ? `。登録済み取引の期日${regDue}は過去の実際の引落日（月末）と一致しないため使わない` : ""
+        }。${
+          std && cau && std.date !== cau.date
+            ? `標準${std.date}・慎重${cau.date}`
+            : !std && cau
+              ? `標準は月末（${lastDayOfMonth(nominal)}）が休業日のため翌営業日${nominalDue}（予測期間外）。慎重は予測の最終月の月末の引落を月内の前の営業日${cau.date}に置く`
+              : "標準・慎重とも同じ日"
+        }${std?.skipped ? `。${std.skipped}` : ""}`,
+        inForecastMonth: std && !std.skipped ? ym(std.date) : null,
+        forecastNote: std && !std.skipped ? "予測に計上（過去明細の定例の出金として）" : cau && !cau.skipped ? `標準は予測期間外（${nominalDue}）。慎重だけ${cau.date}に計上` : "予測に含めない",
+        placedByRecurring: true,
+      });
+    }
+    schedule.items.sort((a, b) => (a.payDate === b.payDate ? 0 : a.payDate < b.payDate ? -1 : 1));
+  }
 
   const stdIncome = incomeFor("standard");
   const yearEndDay = `${N.slice(0, 4)}-12-31`;

@@ -44,6 +44,30 @@ export function buildReferenceForecastRecord(
         }),
       };
     }),
+    ...(opts.previous && opts.previous.baseDate === base
+      ? {
+          previous: {
+            id: opts.previous.id,
+            cases: legacyCash.cases.map((lc) => {
+              const pc = opts.previous!.cash.cases.find((x) => x.id === lc.id);
+              return {
+                id: lc.id,
+                months: lc.months.flatMap((lm) => {
+                  const pm = pc?.months.find((x) => x.month === lm.month);
+                  if (!pm) return [];
+                  const cats = new Set([...Object.keys(lm.byCategory), ...Object.keys(pm.byCategory)]);
+                  const byCategoryDiff: Record<string, number> = {};
+                  for (const k of cats) {
+                    const d = (lm.byCategory[k] ?? 0) - (pm.byCategory[k] ?? 0);
+                    if (d !== 0) byCategoryDiff[k] = d;
+                  }
+                  return [{ month: lm.month, previousEnd: pm.end, legacyEnd: lm.end, diff: lm.end - pm.end, byCategoryDiff }];
+                }),
+              };
+            }),
+          },
+        }
+      : {}),
   };
   const reserves = computeReserves(inp, cash.paymentSchedule);
   const { monthEndReserve, paymentReserve } = reserves;
@@ -97,7 +121,7 @@ export function buildReferenceForecastRecord(
     paymentReserve,
     methodComparison,
     paymentSchedule: {
-      items: cash.paymentSchedule.items.map(({ cautiousPayDate: _c, cautiousAmount: _a, registeredInForecast: _r, category: _g, ...rest }) => rest),
+      items: cash.paymentSchedule.items.map(({ cautiousAmount: _a, registeredInForecast: _r, placedByRecurring: _p, category: _g, ...rest }) => rest),
       assumptions: cash.paymentSchedule.assumptions,
       checks: cash.paymentSchedule.checks,
       unknowns: cash.paymentSchedule.unknowns,

@@ -30,12 +30,12 @@ import type { RfBonusMonth, RfDeal, RfInputs, RfPayrollMonth, RfWalletTxn } from
  */
 
 export type ScheduleItem = ReferenceScheduledPayment & {
-  /** 慎重ケースの出金日(月末の口座振替が翌月にずれるものを月内に置く)。無ければ payDate */
-  cautiousPayDate?: string;
   /** 慎重ケースの金額(明細の無い賞与の推計は＋10%)。無ければ amount */
   cautiousAmount?: number;
   /** 登録済みの未決済の取引として、資金予測の「登録済み」の出金に既に入っている(重ねて置かない) */
   registeredInForecast?: boolean;
+  /** 過去明細の定例の出金として予測に入っている(毎月の社会保険料。一覧に出すだけで置き直さない) */
+  placedByRecurring?: boolean;
   /** 資金予測の分類(byCategory) */
   category: string;
 };
@@ -270,7 +270,7 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
         kind: "社会保険料",
         category: "出金:賞与の社会保険料",
         label: `${season}賞与の社会保険料の納付（本人負担＋会社負担）`,
-        targetPeriod: `${monthJa(bm)}賞与分`,
+        targetPeriod: `${monthJa(bm)}賞与分の保険料（${monthJa(next)}末納付）`,
         payDate: siDueSet ?? siDue,
         dueDate: monthEndDue(next),
         amount: siReg.length > 0 ? siRegSum : siEst,
@@ -281,6 +281,13 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
           siReg.length > 0 ? "登録済みの額を使う" : employerEst === null ? "会社負担は比率が無く含めていない" : `本人負担${yen(socialEmp!)}＋会社負担の推計${yen(employerEst)}`
         }。毎月の給与の社会保険料は過去明細の定例の出金（中央値）に含まれ、これとは別。雇用保険料は労働保険の分割納付で払う`,
         cautiousPayDate: siDueSet ?? (ym(siDue) !== next ? previousBusinessDay(lastDayOfMonth(next)) : siDue),
+        dateBasis: siDueSet
+          ? `登録済み取引の期日${siDueSet}`
+          : `${monthJa(next)}末の口座振替（毎月の社会保険料と同じ日。過去の銀行明細の引落は月末、休業日は翌営業日）${
+              ym(siDue) !== next
+                ? `。${lastDayOfMonth(next)}が休業日のため標準は翌営業日${siDue}、慎重は月末の引落が翌月にずれる分を月内の前の営業日${previousBusinessDay(lastDayOfMonth(next))}に置く`
+                : "。標準・慎重とも同じ日"
+            }`,
         registeredInForecast: !!siDueSet && siDueSet <= windowEnd,
       })
     );

@@ -181,7 +181,7 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
   // 予測に含まれるもの(reflectedInForecastFrom)は将来支払控除後で差し引かない(二重に引かない)
   const horizonEnd = lastDayOfMonth(addMonths(M, 2));
   const scheduled = schedule
-    ? schedule.items.filter((i) => i.amount !== null && i.amount > 0 && i.amountStatus !== "支払済み" && i.payDate > inp.bankSyncedThrough && i.payDate <= horizonEnd)
+    ? schedule.items.filter((i) => !i.placedByRecurring && i.amount !== null && i.amount > 0 && i.amountStatus !== "支払済み" && i.payDate > inp.bankSyncedThrough && i.payDate <= horizonEnd)
     : null;
   const finalItems: ReferencePaymentReserve["items"] = scheduled
     ? scheduled.map((i) => ({
@@ -194,7 +194,7 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
         basis: `${i.targetPeriod}。${i.source}。${i.basis}`,
       }))
     : items;
-  const later = schedule ? schedule.items.filter((i) => i.amountStatus !== "支払済み" && (i.amount === null || i.payDate > horizonEnd)) : [];
+  const later = schedule ? schedule.items.filter((i) => !i.placedByRecurring && i.amountStatus !== "支払済み" && (i.amount === null || i.payDate > horizonEnd)) : [];
   const notIncluded = schedule
     ? [
         ...later.map((i) => `${i.label}（${i.payDate}、${i.amount === null ? "金額未確定" : `${yen(i.amount)}・${i.amountStatus}`}）`),

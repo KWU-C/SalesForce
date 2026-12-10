@@ -15,6 +15,7 @@ import { fixtureRecord } from "./referenceForecast.fixture";
 describe("資金サマリー(実績)", () => {
   it("締まった直近2か月を古い順に返す(期をまたぐ場合も)", () => {
     expect(actualTargets(targetMonth(50, 10)).map((t) => t.key)).toEqual(["2026-09", "2026-10"]);
+    expect(actualTargets(targetMonth(50, 11)).map((t) => t.key)).toEqual(["2026-09", "2026-10", "2026-11"]);
     expect(actualTargets(targetMonth(50, 9)).map((t) => t.key)).toEqual(["2026-08", "2026-09"]);
   });
 

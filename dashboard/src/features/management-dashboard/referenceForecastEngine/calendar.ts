@@ -114,3 +114,14 @@ export function fiscalYearOf(month: string): number {
 export function monthsBetween(a: string, b: string): number {
   return Number(b.slice(0, 4)) * 12 + Number(b.slice(5, 7)) - (Number(a.slice(0, 4)) * 12 + Number(a.slice(5, 7))) + 1;
 }
+
+/**
+ * 月末の準備額・資金サマリーの実績の月(2026-12-10、ユーザー指定: 期首の9月から残す)。期首〜前月。
+ * 前月が期首(9月)のときは前期の8月も含めて2か月にする
+ */
+export function actualMonthsThrough(lastClosed: string): string[] {
+  const start = `${fiscalYearOf(lastClosed)}-09`;
+  const out: string[] = [];
+  for (let m = start; m <= lastClosed; m = addMonths(m, 1)) out.push(m);
+  return out.length >= 2 ? out : [addMonths(lastClosed, -1), lastClosed];
+}

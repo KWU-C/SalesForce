@@ -15,7 +15,7 @@ import {
   listRfWalletTxns,
 } from "@/services/freee/freeeReferenceForecastClient";
 import type { ForecastClientDeps } from "@/services/freee/freeeForecastClient";
-import { addDays, addMonths, fiscalYearOf, lastDayOfMonth, ym } from "./calendar";
+import { actualMonthsThrough, addDays, addMonths, fiscalYearOf, lastDayOfMonth, ym } from "./calendar";
 import { bonusActual } from "./buildRecord";
 import { bonusPlan } from "./reserve";
 import type { RfInputs, RfSfCost, RfSfProcess } from "./types";
@@ -124,7 +124,7 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
 
   // 準備額・支払見込額
   const trialBsByMonth: RfInputs["reserve"]["trialBsByMonth"] = {};
-  for (const m of [addMonths(M, -2), addMonths(M, -1), M]) {
+  for (const m of [...actualMonthsThrough(addMonths(M, -1)), M]) {
     trialBsByMonth[m] = await getRfTrialBs(companyId, { fiscalYear: fiscalYearOf(m), endMonth: Number(m.slice(5, 7)) }, true, f);
   }
   const since = `${fy - 1}-09-01`;

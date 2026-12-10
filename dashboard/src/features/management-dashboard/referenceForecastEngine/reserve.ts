@@ -1,5 +1,5 @@
 import type { ReferenceMonthEndReserve, ReferenceMonthEndReserveMonth, ReferencePaymentReserve } from "../referenceForecast";
-import { addMonths, fiscalYearOf, lastDayOfMonth, monthsBetween } from "./calendar";
+import { actualMonthsThrough, addMonths, fiscalYearOf, lastDayOfMonth, monthsBetween } from "./calendar";
 import type { PaymentScheduleResult } from "./paymentSchedule";
 import type { RfInputs, RfTrialBsRow } from "./types";
 
@@ -73,8 +73,8 @@ function bsValues(rows: RfTrialBsRow[] | undefined) {
 export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult): { monthEndReserve: ReferenceMonthEndReserve; paymentReserve: ReferencePaymentReserve; warnings: string[] } {
   const warnings: string[] = [];
   const M = inp.bankSyncedThrough.slice(0, 7);
-  const actualMonths = [addMonths(M, -2), addMonths(M, -1)];
-  const lastClosed = actualMonths[1];
+  const actualMonths = actualMonthsThrough(addMonths(M, -1));
+  const lastClosed = actualMonths[actualMonths.length - 1];
   const fy = fiscalYearOf(M);
   const fyTerm = fy - 1976;
   const since = `${fy - 1}-09-01`;
@@ -120,7 +120,7 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
     return { month, kind: "実績", shortTermBorrowing: b.shortTermBorrowing, shortTermBorrowingByBank: b.byBank, overdraftOnly: b.overdraftOnly, consumptionTax: t, bonus, reserveTotal: t.amount + bonus.amount };
   });
   const cur = bsValues(inp.reserve.trialBsByMonth[M]);
-  const lc = months[1].consumptionTax;
+  const lc = months[months.length - 1].consumptionTax;
   const nAhead = monthsBetween(lastClosed, M) - 1;
   const paidAhead = interimPaidThisTerm.filter((x) => x.date > lastDayOfMonth(lastClosed) && x.date <= lastDayOfMonth(M)).reduce((s, x) => s + x.amount, 0);
   if (lc.payable !== 0) warnings.push(`${Number(lastClosed.slice(5, 7))}月末に未払消費税等が残っています。予測月中の納付の有無を確認すること`);

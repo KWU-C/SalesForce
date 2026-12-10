@@ -1,4 +1,4 @@
-import { previousFiscalTermMonth } from "@/config/fiscalPeriods";
+import { FISCAL_MONTH_ORDER, previousFiscalTermMonth } from "@/config/fiscalPeriods";
 import { resolveCashPlanActual } from "./accountingReports";
 import type { MonthEndCashSnapshot } from "./accountingReports";
 import { summarizePreviousMonthLoans, targetMonth, type TargetMonth } from "./overviewComparison";
@@ -53,9 +53,18 @@ export type FundForecastState =
 const TIME_DEPOSIT_CATEGORY = "振替:定期積立";
 
 /** 締まった直近2か月(古い順)。前月と前々月 */
+/** 資金サマリーの実績の月: 期首(9月)〜前月(2026-12-10、ユーザー指定で9月を残す)。前月が9月なら前期の8月も含めて2か月 */
 export function actualTargets(previousMonth: TargetMonth): TargetMonth[] {
-  const before = previousFiscalTermMonth(previousMonth.term, previousMonth.month);
-  return [targetMonth(before.term, before.month), previousMonth];
+  if (previousMonth.month === 9) {
+    const before = previousFiscalTermMonth(previousMonth.term, previousMonth.month);
+    return [targetMonth(before.term, before.month), previousMonth];
+  }
+  const out: TargetMonth[] = [];
+  for (const m of FISCAL_MONTH_ORDER) {
+    out.push(targetMonth(previousMonth.term, m));
+    if (m === previousMonth.month) break;
+  }
+  return out;
 }
 
 export function buildActualRow(

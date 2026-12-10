@@ -47,7 +47,7 @@ export function ManagementSummaryTable({ rows, basisNote, action }: { rows: Summ
                 <th scope="row" className={`${td} font-semibold`}>
                   {r.periodLabel}
                 </th>
-                <td className={`${td} text-[var(--text-secondary)]`}>{r.kind === "actual" ? "実績" : "予測"}</td>
+                <td className={`${td} ${r.kind === "actual" ? "text-[var(--text-secondary)]" : "text-[var(--status-critical)]"}`}>{r.kind === "actual" ? "実績" : "予測"}</td>
                 {r.kind === "forecast"
                   ? COLUMNS.map((c) => (
                       <td key={c.key} className={`${td} text-[var(--text-muted)]`}>

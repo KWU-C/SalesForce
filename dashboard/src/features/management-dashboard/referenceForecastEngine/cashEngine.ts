@@ -290,6 +290,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     maxAmount: number;
     /** 直近3か月の銀行明細の出金日 */
     dates: string[];
+    txns: RfWalletTxn[];
   }
   const recurring: RecurringLine[] = [];
   for (const [key, ts] of byKey) {
@@ -316,6 +317,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         meanAmount: median(sums),
         maxAmount: Math.max(median(sums), latest),
         dates: xs.map((a) => a.t.date).sort(),
+        txns: xs.map((a) => a.t),
       });
     }
   }
@@ -351,8 +353,16 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
   // 社会保険料の取引(法定福利費・預り金だけで、摘要に保険料)の支払日と、定例の出金の出金日が2回以上重なる行を社会保険料とみなす
   const isSocialDeal = (d: RfDeal) =>
     d.details.length > 0 && d.details.every((x) => x.accountName.includes("法定福利費") || x.accountName.includes("預り金")) && d.details.some((x) => x.description.includes("保険料"));
-  const socialPayDates = new Set(inp.expenseDeals.filter(isSocialDeal).flatMap((d) => d.payments.map((p) => p.date)));
-  const isSocialLine = (line: { dates: string[] }) => line.dates.filter((d) => socialPayDates.has(d)).length >= 2;
+  // 日・口座ごとの社会保険料の取引の支払額の合計。定例の出金の明細がこの合計と同額(±3%)の日が2回以上ある行を社会保険料とみなす
+  // (2026-12-10: 日付だけで見ると、月末に引き落とされる別の口座振替も社会保険料と取り違えた)
+  const socialPaid = new Map<string, number>();
+  for (const d of inp.expenseDeals.filter(isSocialDeal))
+    for (const p of d.payments) socialPaid.set(`${p.date}\u0000${p.walletableId}`, (socialPaid.get(`${p.date}\u0000${p.walletableId}`) ?? 0) + p.amount);
+  const isSocialLine = (line: { txns: RfWalletTxn[] }) =>
+    line.txns.filter((t) => {
+      const paid = socialPaid.get(`${t.date}\u0000${t.walletableId}`) ?? 0;
+      return paid > 0 && Math.abs(paid - t.amount) <= t.amount * 0.03;
+    }).length >= 2;
   const socialPlacements: { caseId: CaseId; nominal: string; date: string; amount: number; skipped: string | null; line: string; history: string[] }[] = [];
 
   // ---------- 電子債権の取引先・入金が遅れる取引先 ----------

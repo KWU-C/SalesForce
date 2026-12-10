@@ -217,9 +217,12 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     for (const d of ["2026-09-30", "2026-11-02"]) {
       inp.expenseDeals.push(deal({ type: "expense", issueDate: d, amount: 2_000_000, details: [{ accountName: "法定福利費", amount: 2_000_000, description: "厚生年金保険料（事業主負担分）" }], payments: [{ date: d, amount: 2_000_000, walletableType: "bank_account", walletableId: CHECKING }] }));
     }
+    // 同じ月末に引き落とされる別の口座振替(社会保険料ではない)
+    inp.walletTxns.push(txn("2026-09-30", 5_000, "ｺｳｻﾞﾌﾘｶｴﾍﾞﾂ"), txn("2026-11-02", 5_000, "ｺｳｻﾞﾌﾘｶｴﾍﾞﾂ"));
     const o = computeCash(inp, []);
     const cau = o.cases.find((c) => c.id === "cautious")!.months[1];
     const std = o.cases.find((c) => c.id === "standard")!.months[1];
+    expect(o.paymentSchedule.items.filter((i) => i.id.startsWith("monthlySocialInsurance-")).map((i) => i.amount)).toEqual([2_000_000, 2_000_000]);
     // 毎月の分: 12月末納付(11月分)は標準・慎重とも12/30、1月末納付(12月分)は標準が2/1で期間外、慎重は1/29
     const dec = o.paymentSchedule.items.find((i) => i.id === "monthlySocialInsurance-2026-12")!;
     expect(dec).toMatchObject({ targetPeriod: "11月分の保険料（12月末納付）", payDate: "2026-12-30", cautiousPayDate: "2026-12-30", inForecastMonth: "2026-12" });

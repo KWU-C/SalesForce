@@ -266,4 +266,42 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     const adj = o.checks.adjustments as { byCase: Record<string, Record<string, unknown>> };
     expect(adj.byCase.standard["mid_2026-12"]).toMatchObject({ registered: 0 });
   });
+
+  it("カード引落し(カードへの振替)は定例の推計に含め、基準日より後に処理済みの振替は振替日に置いて推計と重ねない", () => {
+    const CARD = 20;
+    const withCard = () => {
+      const inp = inputs();
+      inp.walletables.push({ id: CARD, name: "カード_テスト", type: "credit_card", updateDate: null });
+      for (const d of ["2026-08-27", "2026-09-28", "2026-10-27"]) {
+        inp.walletTxns.push(txn(d, 100_000, "ｸﾚｼﾞﾂﾄ"));
+        inp.transfers.push({ date: d, amount: 100_000, fromWalletableId: CHECKING, toWalletableId: CARD });
+      }
+      return inp;
+    };
+    // 最終同期日が基準日と同じ: 11/27の引落しは定例の推計で置く(振替で処理した過去の引落しも履歴に入る)
+    const o1 = computeCash(withCard(), []);
+    expect(o1.dailyStandard.filter((e) => e.cat === "出金:定例(過去の銀行明細)" && e.amount === -100_000).map((e) => e.date)).toEqual(["2026-11-27", "2026-12-28"]);
+    // 11/27まで同期済みで、引落し(120,000)が振替として処理済み: 振替日に実額を置き、推計は置かない
+    const inp = withCard();
+    inp.bankStatementsThrough = "2026-11-27";
+    inp.walletTxns.push(txn("2026-11-27", 120_000, "ｸﾚｼﾞﾂﾄ"));
+    inp.transfers.push({ date: "2026-11-27", amount: 120_000, fromWalletableId: CHECKING, toWalletableId: CARD });
+    const o2 = computeCash(inp, []);
+    expect(o2.dailyStandard.filter((e) => e.date === "2026-11-27" && /定例|カード/.test(e.cat)).map((e) => [e.cat, e.amount])).toEqual([["出金:カード等への振替(登録済み)", -120_000]]);
+  });
+
+  it("同期済みの日に同じ摘要の出金が処理済みなら、金額が少し違っても定例の推計を重ねない(未処理なら推計を残す)", () => {
+    const make = (status: number) => {
+      const inp = inputs();
+      for (const d of ["2026-08-27", "2026-09-28", "2026-10-27"]) inp.walletTxns.push(txn(d, 1_000_000, "ｼﾁﾖｳｿﾝﾐﾝｾﾞｲ"));
+      inp.bankStatementsThrough = "2026-11-27";
+      inp.walletTxns.push({ ...txn("2026-11-27", 980_000, "ｼﾁﾖｳｿﾝﾐﾝｾﾞｲ"), status });
+      if (status !== 1) {
+        inp.expenseDeals.push(deal({ type: "expense", amount: 980_000, issueDate: "2026-11-27", payments: [{ date: "2026-11-27", amount: 980_000, walletableType: "bank_account", walletableId: CHECKING }], details: [{ accountName: "預り金", amount: 980_000, description: "住民税" }] }));
+      }
+      return computeCash(inp, []).dailyStandard.filter((e) => e.date === "2026-11-27" && e.amount <= -900_000).map((e) => [e.cat, e.amount]);
+    };
+    expect(make(2)).toEqual([["出金:税社保", -980_000]]);
+    expect(make(1)).toEqual([["出金:定例(過去の銀行明細)", -1_000_000]]);
+  });
 });

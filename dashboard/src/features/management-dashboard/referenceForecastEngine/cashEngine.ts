@@ -121,6 +121,10 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
   const BANK_OUT = BANK.filter((t) => t.entrySide === "expense");
   const walletName = new Map(inp.walletables.map((w) => [w.id, w.name]));
   const isTimeDepositWallet = (id: number) => (walletName.get(id) ?? "").startsWith("定期");
+  const walletType = new Map(inp.walletables.map((w) => [w.id, w.type]));
+  /** 銀行明細の最終同期日(基準日より後の明細も見えている範囲) */
+  const SYNC = inp.bankStatementsThrough && inp.bankStatementsThrough > BASE ? inp.bankStatementsThrough : BASE;
+  const BANK_OUT_AFTER = inp.walletTxns.filter((t) => t.walletableType === "bank_account" && t.entrySide === "expense" && t.date > BASE && t.date <= SYNC);
   const PAY = inp.payroll;
 
   const asof = (d: RfDeal) => d.dueAmount + d.payments.filter((p) => p.date > BASE).reduce((s, p) => s + p.amount, 0);
@@ -145,6 +149,11 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
   /** 振替記録(振替元が一致)のある出金。相手口座の明細が無くても振替として扱う */
   const hasTransferRecord = (t: RfWalletTxn) =>
     inp.transfers.some((x) => x.date === t.date && x.amount === t.amount && x.fromWalletableId === t.walletableId);
+  /** 自社の銀行口座(定期預金を含む)への振替記録のある出金。カード等(銀行口座以外)への振替は含めない(2026-12-10) */
+  const hasBankTransferRecord = (t: RfWalletTxn) =>
+    inp.transfers.some(
+      (x) => x.date === t.date && x.amount === t.amount && x.fromWalletableId === t.walletableId && (walletType.get(x.toWalletableId) ?? "bank_account") === "bank_account"
+    );
 
   // ---------- 過去の給与振込・月末一括振込 ----------
   /** 自社の口座間の振替(振替記録がある、または相手口座に同日同額の入金がある)。取引先への振込として数えない */
@@ -260,7 +269,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       !isVendorTxn(t) &&
       !payrollTxnIds.has(t.id) &&
       !bulkTxnIds.has(t.id) &&
-      !hasTransferRecord(t) &&
+      // カードの引落し(カードへの振替)は定例に含める。自社の口座間の振替は含めない(2026-12-10、振替で処理したカード引落しが予測から漏れていた)
+      !hasBankTransferRecord(t) &&
       ownTransfer(t) !== "confirmed" &&
       !isTimeDepositDesc(t)
   );
@@ -540,6 +550,12 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       // 未決済の残り。支払は発生日が基準日より後でも、登録済み(借入返済の予定など)なら数える(2026-11-18、Python版は発生日で絞って12月の借入返済が漏れていた)
       if (d.dueAmount > 0 && inWin(dd)) ev(dd, -d.dueAmount, cat, "登録済み", "登録済み(freeeの未決済の支払)", "当座普通", c);
     }
+    // 基準日より後に登録済みの、銀行口座からカード等(銀行口座以外)への振替。起点残高に入っていないため振替日に置く(2026-12-10)
+    for (const x of inp.transfers) {
+      if (x.date > BASE && inWin(x.date) && walletType.get(x.fromWalletableId) === "bank_account" && (walletType.get(x.toWalletableId) ?? "bank_account") !== "bank_account") {
+        ev(x.date, -x.amount, "出金:カード等への振替(登録済み)", "登録済み", `登録済み(freeeの振替、${walletName.get(x.toWalletableId) ?? "カード等"}へ)`);
+      }
+    }
     const registered = (cls: PayClass, lo2: string, hi2: string) => {
       let s = 0;
       for (const e of E) {
@@ -623,6 +639,21 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         const social = isSocialLine(line);
         // 登録済みの支払と重ねない: 1件で同額に近い、または同じ分類の合計が同額に近い(借入返済の複数口など)
         const near = regNear(date);
+        // 銀行明細が同期済みの日(基準日の翌日〜最終同期日)は、同じ摘要の出金が同じ月・同じ時期にあれば実際の出金がわかっている。
+        // 処理済みなら登録済みの取引・振替として置いてあるので推計を置かない(金額が少し違っても二重にしない)。未処理なら推計を残す
+        const observed =
+          date <= SYNC
+            ? BANK_OUT_AFTER.filter(
+                (t) =>
+                  ym(t.date) === month &&
+                  (Number(t.date.slice(8, 10)) <= 15) === (line.bucket === "early") &&
+                  (line.key.startsWith("D:") ? `D:${descKey(t)}` === line.key : Math.abs(t.amount - line.meanAmount) <= line.meanAmount * 0.03)
+              )
+            : [];
+        if (observed.length > 0 && observed.every((t) => t.status !== 1)) {
+          if (caseId === "standard") checks.skippedRecurring.push({ month, label: line.label, amount, reason: `基準日より後の銀行明細で処理済み（${observed.map((t) => t.date).join("・")}、登録済みの取引・振替で計上）` });
+          continue;
+        }
         // 外注の支払(取引先への振込)は定例の出金(口座振替など)と同じ支払にならない。金額が近くても重ねない判定に使わない(2026-12-10:
         // 12月の社会保険料が、近い日の同額に近い外注の支払と重なると判定されて漏れていた)
         // 支払予定(賞与・納税、pclass なし)も登録済みの未決済の取引ではないため使わない(賞与の社会保険料と毎月の社会保険料を取り違えない)
@@ -655,8 +686,12 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       const reg = registered("外注", `${month}-01`, `${month}-16`) + registered("一般経費", `${month}-01`, `${month}-16`);
       const lessItems = placedIn(k, `${month}-01`, `${month}-16`);
       const less = lessItems.reduce((s2, x) => s2 + x.unregistered, 0);
-      const amount = Math.max(0, vendorMidMean - reg - less);
-      rec[`mid_${month}`] = { vendorMidMean, registered: reg, lessUnregisteredPlacedSamePeriod: less, lessVendors: lessItems.map((x) => x.vendor), amount };
+      // 振込日まで銀行明細が同期済みで、基準日より後の取引先への振込がすべて処理済みなら、実際の振込は登録済みの取引として
+      // 置いてあるので未登録分の推計は置かない(2026-12-10)
+      const vendorAfter = BANK_OUT_AFTER.filter((t) => isVendorTxn(t) && t.date.startsWith(month) && Number(t.date.slice(8, 10)) <= 16);
+      const observedDone = day10 <= SYNC && vendorAfter.every((t) => t.status !== 1);
+      const amount = observedDone ? 0 : Math.max(0, vendorMidMean - reg - less);
+      rec[`mid_${month}`] = { vendorMidMean, registered: reg, lessUnregisteredPlacedSamePeriod: less, lessVendors: lessItems.map((x) => x.vendor), amount, observedInBankStatements: observedDone };
       ev(day10, -amount, "出金:外注・一般(10日前後の振込の未登録分)", "推計・仮定",
         `推計(直近3回の1〜16日の取引先への振込(前月末分の繰越を除く)の中央値−同じ支払分類の登録済み${less ? `−同じ期間(1〜16日)に個別に置いた未登録外注(${lessItems.map((x) => x.vendor).join("・")})` : ""})`);
     }

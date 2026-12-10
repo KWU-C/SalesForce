@@ -92,7 +92,7 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
     let inForecastMonth: string | null = null;
     if (item.amountStatus === "支払済み") forecastNote = "支払済み（予測に含めない）";
     else if (item.amount === null) forecastNote = "金額未確定のため予測に含めない";
-    else if (item.amount === 0) forecastNote = "納付なしの見込み";
+    else if (item.amount === 0) forecastNote = "納付なしの見込み・要確認（予測に含めない）";
     else if (item.registeredInForecast) {
       forecastNote = "登録済みの未決済の支払として予測に計上";
       inForecastMonth = item.payDate > base && item.payDate <= windowEnd ? ym(item.payDate) : null;
@@ -107,7 +107,7 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
   // ---------- 賞与 ----------
   const payrollMonths = Object.keys(inp.payroll).sort();
   /** 現在の従業員の最新の給与(明細のある最後の月、予測の翌月まで) */
-  const latestPayroll = [...payrollMonths].reverse().map((m) => ({ m, p: inp.payroll[m] })).find((x) => x.m <= ym(windowEnd) && x.p && (x.p.bonusBase ?? 0) > 0);
+  const latestPayroll = [...payrollMonths].reverse().map((m) => ({ m, p: inp.payroll[m] })).find((x) => x.m <= ym(windowEnd) && x.p && ((x.p.employeeBase ?? 0) > 0 || (x.p.bonusBase ?? 0) > 0));
   /** 会社負担÷本人負担(最新の確定した給与明細) */
   const employerRatioSrc = [...payrollMonths]
     .reverse()
@@ -145,9 +145,10 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
     if (BONUS_MONTHS.includes(m.slice(5, 7))) bonusCandidates.push(m);
   }
   assumptions.push(
-    "賞与は7/10・12/10の年2回、各約1か月分。「1か月分」＝基本給＋役員報酬（通勤手当・残業代・手当・経費精算は含めない）。金額は 支払済み＞確定の賞与明細＞未確定の賞与明細＞現在の従業員の最新の給与明細の基本給＋役員報酬×1か月 の順で使う"
+    "賞与は7/10・12/10の年2回。金額は 支払済み＞確定の賞与明細＞未確定の賞与明細＞推計 の順で使う。推計は社員と役員を分け、社員は最新の給与明細の社員の基本給×1か月（通勤手当・残業代・手当・経費精算は含めない）、役員は前年の同じ時期の役員賞与の実績（無ければ金額未確定）"
   );
 
+  const boardUnknown: string[] = [];
   for (const bm of bonusCandidates) {
     const st: RfBonusMonth | null = inp.bonus[bm] ?? null;
     const ref = st && st.gross > 0 && (st.incomeTax !== undefined) ? st : lastFixedBonusBefore(bm)?.b ?? null;
@@ -162,9 +163,25 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
       grossSrc = `${monthJa(bm)}の賞与明細（${fixed ? `確定${st.count}件` : `未確定${st.count - st.fixed}件を含む${st.count}件`}）`;
       status = fixed ? "確定" : "推計";
     } else if (latestPayroll) {
-      gross = latestPayroll.p!.bonusBase!;
-      grossSrc = `賞与明細が未作成のため、${monthJa(latestPayroll.m)}の給与明細の基本給＋役員報酬${yen(gross)}×1か月`;
+      // 社員と役員を分ける(2026-12-10): 社員は基本給×1か月。役員賞与は社員と同じ基準とせず、前年の同じ時期の役員賞与の実績を使い、
+      // 実績が無ければ金額未確定(別の行)。役員賞与の支給の有無・額の根拠(事前確定届出など)は未確認
+      const p = latestPayroll.p!;
+      const employeePart = p.employeeBase ?? p.bonusBase!;
+      const sameSeason = inp.bonus[addMonths(bm, -12)] ?? null;
+      const boardPart = p.employeeBase === undefined ? 0 : sameSeason?.boardGross;
+      gross = employeePart + (boardPart ?? 0);
+      grossSrc =
+        p.employeeBase === undefined
+          ? `賞与明細が未作成のため、${monthJa(latestPayroll.m)}の給与明細の基本給＋役員報酬${yen(employeePart)}×1か月`
+          : `賞与明細が未作成のため、社員分は${monthJa(latestPayroll.m)}の給与明細の社員の基本給${yen(employeePart)}×1か月、役員分は${
+              boardPart === undefined
+                ? "前年の同じ時期の実績が無く含めていない（金額未確定）"
+                : `前年の同じ時期（${monthJa(addMonths(bm, -12))}）の役員賞与の実績${yen(boardPart)}（役員${sameSeason?.boardPaidCount ?? "?"}/${sameSeason?.boardCount ?? "?"}人に支給。根拠は要確認）`
+            }`;
       status = "推計";
+      if (p.employeeBase !== undefined && boardPart === undefined) {
+        boardUnknown.push(bm);
+      }
     } else {
       gross = null;
       grossSrc = "賞与明細も給与明細も無いため算定できない";
@@ -267,12 +284,37 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
         registeredInForecast: !!siDueSet && siDueSet <= windowEnd,
       })
     );
-    if (refMonth && ref && latestPayroll && !(st && st.gross > 0)) {
-      // 「1か月分」の確かめ: 比率の元の賞与の総支給 ÷ その前月の給与の基本給＋役員報酬
-      const prevPay = inp.payroll[addMonths(refMonth, -1)];
-      if (prevPay?.bonusBase) checks.push(`${monthJa(refMonth)}賞与の総支給${yen(ref.gross)}÷前月の基本給＋役員報酬${yen(prevPay.bonusBase)}＝${(ref.gross / prevPay.bonusBase).toFixed(2)}か月`);
-    }
   }
+  for (const bm of boardUnknown) {
+    items.push(
+      note({
+        id: `bonusBoard-${bm}`,
+        kind: "賞与",
+        category: "出金:賞与",
+        label: "役員賞与（振込・源泉・社会保険料）",
+        targetPeriod: `${monthJa(bm)}賞与`,
+        payDate: previousBusinessDay(dayInMonth(bm, 10)),
+        dueDate: dayInMonth(bm, 10),
+        amount: null,
+        amountStatus: "金額未確定",
+        dateStatus: "推計",
+        source: "前年の同じ時期の役員賞与の明細が無い",
+        basis: "役員賞与は社員と同じ基準（1か月分）とせず、支給の有無・額の根拠（事前確定届出など）を確認してから計上する",
+      })
+    );
+  }
+  for (const m of bonusMonthsKnown) {
+    const b = inp.bonus[m];
+    if (!b || b.gross <= 0 || b.boardGross === undefined) continue;
+    const prevPay = inp.payroll[addMonths(m, -1)];
+    const emp = b.gross - b.boardGross;
+    checks.push(
+      `${monthJa(m)}賞与：社員${yen(emp)}${prevPay?.employeeBase ? `（前月の社員の基本給${yen(prevPay.employeeBase)}の${(emp / prevPay.employeeBase).toFixed(2)}か月）` : ""}、役員${yen(b.boardGross)}（${b.boardPaidCount}/${b.boardCount}人に支給${
+        prevPay?.boardRemuneration ? `、前月の役員報酬${yen(prevPay.boardRemuneration)}の${(b.boardGross / prevPay.boardRemuneration).toFixed(2)}か月` : ""
+      }）`
+    );
+  }
+  unknowns.push("役員賞与の支給の有無・額の根拠（事前確定届出給与の届出内容・株主総会の決議など）は確認していない。推計では前年の同じ時期の役員賞与の実績を使い、社員と同じ「1か月分」にはしていない");
   assumptions.push(`賞与の振込日：${bonusOffsetBasis}。源泉所得税は翌月10日、社会保険料は翌月末に、振込とは別の日に置く`);
 
   // ---------- 消費税 ----------
@@ -355,6 +397,17 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
       .filter((p) => p.date >= `${fy}-09-01` && p.date <= `${fy}-12-31`);
     const prevPaidSum = prevPaid.reduce((s, p) => s + p.amount, 0);
     const loss = ct.priorPreTaxIncome !== null && ct.priorPreTaxIncome <= 0;
+    // 前期の確定納付の内訳(未払法人税等の摘要)。すべて均等割なら、所得にかかる税(法人税・事業税・法人税割)は0円だったことの裏付け
+    const prevLines = ct.payableDeals
+      .filter((d) => d.payments.some((p) => p.date >= `${fy}-09-01` && p.date <= `${fy}-12-31`))
+      .flatMap((d) => d.details.flatMap((x) => x.description.split(/\n|／|\//)))
+      .map((t) => t.trim())
+      .filter((t) => /[:：]\s*[\d,]+/.test(t));
+    const perCapitaOnly = prevLines.length > 0 && prevLines.every((t) => t.includes("均等割"));
+    const evidence =
+      prevLines.length > 0
+        ? `${term - 1}期の確定納付の内訳（freeeの摘要）：${prevLines.join("、")}${perCapitaOnly ? "（すべて均等割）" : ""}`
+        : `${term - 1}期の確定納付の内訳はfreeeの摘要から読めない`;
     const interimDeadline = monthEndDue(`${fy + 1}-04`);
     items.push(
       note({
@@ -365,13 +418,13 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
         targetPeriod: `${term}期 中間`,
         payDate: interimDeadline,
         dueDate: interimDeadline,
-        amount: loss ? 0 : null,
-        amountStatus: loss ? "推計" : "金額未確定",
+        amount: loss && perCapitaOnly ? 0 : null,
+        amountStatus: loss && perCapitaOnly ? "推計" : "金額未確定",
         dateStatus: "推計",
-        source: ct.priorPreTaxIncome === null ? "前期の損益を取得できない" : `freeeの${term - 1}期の損益計算書（税引前 ${yen(ct.priorPreTaxIncome)}）`,
-        basis: loss
-          ? `${term - 1}期は税引前損失で法人税額は0円の見込み（確定納付は${yen(prevPaidSum)}のみ）。前期の法人税額が20万円以下なら中間申告は不要で、住民税・事業税の中間納付も無い見込み。申告書では未照合`
-          : "前期の法人税額の半分（予定申告）。法人税額の内訳はfreeeから分からないため金額未確定（申告書で確認）",
+        source: ct.priorPreTaxIncome === null ? "前期の損益を取得できない" : `freeeの${term - 1}期の損益計算書（税引前 ${yen(ct.priorPreTaxIncome)}）と確定納付の内訳`,
+        basis: loss && perCapitaOnly
+          ? `中間納付なしの見込み・要確認。${term - 1}期は税引前損失で、確定納付${yen(prevPaidSum)}は均等割だけ（法人税額0円とみられる）。前期の法人税額が20万円以下なら中間申告は不要で、住民税・事業税の中間納付も無い。${evidence}。申告書（税額）では未照合`
+          : `前期の法人税額から決まる（法人税額の半分の予定申告など）。前期の税額を申告書で確認できないため金額未確定。${evidence}`,
       })
     );
     const finalDeadline = monthEndDue(`${fy + 1}-10`);
@@ -385,12 +438,12 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
         targetPeriod: `${term}期（${fy}-09〜${fy + 1}-08）`,
         payDate: when.date,
         dueDate: finalDeadline,
-        amount: loss && prevPaidSum > 0 ? prevPaidSum : null,
-        amountStatus: loss && prevPaidSum > 0 ? "推計" : "金額未確定",
+        amount: loss && perCapitaOnly && prevPaidSum > 0 ? prevPaidSum : null,
+        amountStatus: loss && perCapitaOnly && prevPaidSum > 0 ? "推計" : "金額未確定",
         dateStatus: "推計",
         source: `${term - 1}期の確定納付（freeeの未払法人税等の支払）`,
-        basis: loss && prevPaidSum > 0
-          ? `${term - 1}期（税引前損失）の確定納付${yen(prevPaidSum)}（${prevPaid.map((p) => p.date).join("・")}）を、所得にかからない均等割などの額として推計（内訳は申告書で未照合）。支払日：${when.basis}`
+        basis: loss && perCapitaOnly && prevPaidSum > 0
+          ? `${term - 1}期の確定納付${yen(prevPaidSum)}（${prevPaid.map((p) => p.date).join("・")}）と同額と推計。${evidence}。事業所の数が変われば変わる。支払日：${when.basis}`
           : `前期は所得にかかる税があり、均等割だけの額を分けられないため金額未確定。支払日：${when.basis}`,
       })
     );
@@ -445,7 +498,7 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
     }
   }
   unknowns.push(
-    "賞与の「1か月分」に役員の賞与（役員報酬）が含まれるか・どの程度かは、明細の実績（前回の比率）から推定しており、規程では確認していない",
+    "社員賞与の「1か月分」は明細の実績（前回の比率）から確かめたもので、規程では確認していない",
     "毎月の給与の源泉所得税・住民税・社会保険料は過去明細の定例の出金（中央値）で置いている。年末調整による1月の源泉所得税の増減は見込んでいない",
     "固定資産税・印紙税などの少額の税は含めていない"
   );

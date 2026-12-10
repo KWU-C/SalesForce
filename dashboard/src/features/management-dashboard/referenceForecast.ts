@@ -86,6 +86,11 @@ export interface ReferenceForecastRecord {
   cashComputedAt?: string;
   /** 納税・賞与の支払準備(参考)。freeeの実績・予定からの集計(scripts/reference-forecast/payment_reserve.py) */
   paymentReserve?: ReferencePaymentReserve;
+  /**
+   * 計算方法の修正による差(2026-12-10)。同じ入力に旧方式(2026-11-18版)を当てた月末残高との差。
+   * 前の記録との差のうち、この差以外はデータの更新による差
+   */
+  methodComparison?: ReferenceMethodComparison;
   /** 人件費・納税の支払予定(2026-12-10)。予測期間内は日別予測に計上し、期間外は「今後の主な支払予定」に出す */
   paymentSchedule?: ReferencePaymentSchedule;
   /** 資金サマリーの控除額(短期借入)・納税・賞与の準備額。月末ごと(scripts/reference-forecast/month_end_reserve.py、2026-11-17) */
@@ -170,6 +175,14 @@ export interface ReferenceScheduledPayment {
   inForecastMonth: string | null;
   /** 予測への反映の説明(予測に計上・登録済みの支払として計上・予測期間外・支払済み・金額未確定) */
   forecastNote: string;
+}
+
+export interface ReferenceMethodComparison {
+  legacyMethod: string;
+  cases: {
+    id: string;
+    months: { month: string; end: number; legacyEnd: number; diff: number; byCategoryDiff: Record<string, number> }[];
+  }[];
 }
 
 export interface ReferencePaymentSchedule {

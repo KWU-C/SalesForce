@@ -104,7 +104,12 @@ export interface CashEngineOutput {
   dailyStandard: { date: string; amount: number; cat: string; group: string; basis: string; acct: Acct }[];
 }
 
-export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngineOutput {
+/**
+ * opts.legacyMethod: 2026-12-10 より前の計算方法(賞与は前年同月の振込額、人件費・納税の支払予定を置かない、定例の出金は外注の支払とも
+ * 金額で重ねない判定をする)。同じ入力で新旧の差(計算方法の修正による差)を記録に残すためだけに使う
+ */
+export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { legacyMethod?: boolean } = {}): CashEngineOutput {
+  const legacy = opts.legacyMethod === true;
   const BASE = inp.bankSyncedThrough;
   const M = ym(BASE);
   const N = addMonths(M, 1);
@@ -548,9 +553,25 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
       }
     }
 
+    // 旧方式(比較用): 賞与は当年の明細が確定していればその額、無ければ前年同月の支給実績(慎重は＋10%)
+    if (legacy) {
+      const hist = inp.bonusHistory[addMonths(month, -12)];
+      const bonusSt = inp.bonus[month] ?? null;
+      if (hist && hist.net > 0) {
+        const paid = BANK_OUT.some((t) => ym(t.date) === month && t.date <= BASE && Math.abs(t.amount - hist.net) <= hist.net * 0.15);
+        if (!paid) {
+          const fixed = !!bonusSt && bonusSt.fixed === bonusSt.count;
+          const up = !fixed && k === "慎重" ? 0.1 : 0;
+          const amount = fixed ? (bonusSt as NonNullable<typeof bonusSt>).net : hist.net * (1 + up);
+          let date = previousBusinessDay(dayInMonth(month, Number((bonusSt?.payDate || hist.payDate || `${month}-05`).slice(8, 10))));
+          if (date < lo) date = nextBusinessDay(lo);
+          ev(date, -amount, "出金:賞与", fixed ? "登録済み" : "推計・仮定", fixed ? "登録済み(賞与明細の振込額)" : "仮定(前年同月の賞与振込額)");
+        }
+      }
+    }
     // 人件費・納税の支払予定(賞与の振込・源泉所得税・社会保険料、消費税・法人税等・労働保険。2026-12-10)。
     // 登録済みの未決済の支払として既に入っているもの・支払済み・金額未確定のものは置かない
-    for (const it of schedule.items) {
+    for (const it of legacy ? [] : schedule.items) {
       if (it.amount === null || it.amount <= 0 || it.amountStatus === "支払済み" || it.registeredInForecast) continue;
       const date = k === "慎重" ? (it.cautiousPayDate ?? it.payDate) : it.payDate;
       if (date <= BASE || !inWin(date)) continue;
@@ -569,7 +590,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
         const near = regNear(date);
         // 外注の支払(取引先への振込)は定例の出金(口座振替など)と同じ支払にならない。金額が近くても重ねない判定に使わない(2026-12-10:
         // 12月の社会保険料が、近い日の同額に近い外注の支払と重なると判定されて漏れていた)
-        const single = near.some((e) => e.pclass !== "外注" && Math.abs(-e.amount - amount) <= amount * 0.02);
+        // 支払予定(賞与・納税、pclass なし)も登録済みの未決済の取引ではないため使わない(賞与の社会保険料と毎月の社会保険料を取り違えない)
+        const single = near.some((e) => (legacy || (e.pclass !== null && e.pclass !== "外注")) && Math.abs(-e.amount - amount) <= amount * 0.02);
         // 分類の合計で重ねないのは借入返済・税社保だけ(外注・一般経費は月末一括振込・10日前後の推計の側で差し引く)
         const byClass = new Map<string, number>();
         for (const e of near) if (e.pclass === "借入返済" || e.pclass === "税・社会保険") byClass.set(e.pclass, (byClass.get(e.pclass) ?? 0) + -e.amount);

@@ -285,6 +285,10 @@ export interface RfPayrollMonth {
   payDate: string;
   /** 賞与の「1か月分」の基準(基本給＋役員報酬の合計。通勤手当・残業代・経費精算は含めない)。2026-12-10 */
   bonusBase?: number;
+  /** 社員(役員以外)の基本給の合計(社員賞与の「1か月分」の基準) */
+  employeeBase?: number;
+  /** 役員の役員報酬の合計(役員賞与は社員と別に扱う) */
+  boardRemuneration?: number;
   /** 社会保険料の本人負担(健康・介護・厚生年金・子ども・子育て支援金)の合計 */
   socialEmployee?: number;
   /** 社会保険料の会社負担の合計(明細の total_deduction_employer_share) */
@@ -303,6 +307,11 @@ export interface RfBonusMonth {
   incomeTax?: number;
   socialEmployee?: number;
   employmentInsurance?: number;
+  /** 役員の賞与の総支給(同じ月の給与明細の役員区分で判定。給与明細が無ければ undefined) */
+  boardGross?: number;
+  /** 賞与を受けた役員の数 / 役員の数 */
+  boardPaidCount?: number;
+  boardCount?: number;
 }
 
 async function hrStatements(
@@ -344,6 +353,10 @@ function deductionSum(rows: Record<string, unknown>[], pick: (name: string) => b
   return s;
 }
 const isSocial = (name: string) => SOCIAL_DEDUCTIONS.includes(name);
+const prevYm = (ym: string) => {
+  const t = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 2;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`;
+};
 
 function mostCommon(values: string[]): string {
   const counts = new Map<string, number>();
@@ -363,6 +376,8 @@ export async function getRfPayrollMonth(companyId: number, ym: string, deps: For
     workedZero: rows.filter((r) => Number(r.total_worked_days_count ?? 0) === 0).length,
     payDate: mostCommon(rows.map((r) => String(r.pay_date ?? ""))),
     bonusBase: rows.reduce((s, r) => s + num(r.basic_pay_amount) + num(r.board_member_remuneration_amount), 0),
+    employeeBase: rows.filter((r) => r.is_board_member !== true).reduce((s, r) => s + num(r.basic_pay_amount), 0),
+    boardRemuneration: rows.filter((r) => r.is_board_member === true).reduce((s, r) => s + num(r.board_member_remuneration_amount), 0),
     socialEmployee: deductionSum(rows, isSocial),
     employerShare: rows.reduce((s, r) => s + num(r.total_deduction_employer_share), 0),
   };
@@ -371,7 +386,18 @@ export async function getRfPayrollMonth(companyId: number, ym: string, deps: For
 export async function getRfBonusMonth(companyId: number, ym: string, deps: ForecastClientDeps = {}): Promise<RfBonusMonth | null> {
   const rows = await hrStatements(companyId, "bonuses", ym, deps);
   if (!rows) return null;
+  // 役員かどうかは賞与明細に無いため、同じ月(無ければ前月)の給与明細の役員区分で判定する。社員ごとのIDは返さない
+  const salaryRows = (await hrStatements(companyId, "salaries", ym, deps)) ?? (await hrStatements(companyId, "salaries", prevYm(ym), deps));
+  const boardIds = salaryRows ? new Set(salaryRows.filter((r) => r.is_board_member === true).map((r) => String(r.employee_id))) : null;
+  const boardRows = boardIds ? rows.filter((r) => boardIds.has(String(r.employee_id))) : null;
   return {
+    ...(boardRows && boardIds
+      ? {
+          boardGross: boardRows.reduce((s, r) => s + num(r.gross_payment_amount), 0),
+          boardPaidCount: boardRows.filter((r) => num(r.gross_payment_amount) > 0).length,
+          boardCount: boardIds.size,
+        }
+      : {}),
     count: rows.length,
     fixed: rows.filter((r) => r.fixed === true).length,
     gross: rows.reduce((s, r) => s + num(r.gross_payment_amount), 0),

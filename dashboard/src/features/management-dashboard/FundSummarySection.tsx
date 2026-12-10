@@ -400,6 +400,28 @@ export function PaymentScheduleSection({ record }: { record: ReferenceForecastRe
           <SubHeading>分からないこと・未確認</SubHeading>
           <NoteList items={sched.unknowns} />
         </div>
+        {record.methodComparison && (
+          <div className="flex flex-col gap-1">
+            <SubHeading>計算方法の修正による差（同じ入力に旧方式を当てた月末残高との差）</SubHeading>
+            <NoteList
+              items={record.methodComparison.cases
+                .filter((c) => c.id === "standard" || c.id === "cautious")
+                .flatMap((c) =>
+                  c.months.map(
+                    (m) =>
+                      `${c.id === "standard" ? "標準" : "慎重"} ${ymLabel(m.month)}末：${yen(m.end)}（旧方式 ${yen(m.legacyEnd)}、差 ${yen(m.diff)}）${
+                        Object.keys(m.byCategoryDiff).length > 0
+                          ? `：${Object.entries(m.byCategoryDiff)
+                              .map(([k, v]) => `${k.replace(/^出金:/, "")} ${yen(v)}`)
+                              .join("、")}`
+                          : ""
+                      }`
+                  )
+                )}
+            />
+            <p className="text-xs text-[var(--text-muted)]">{`旧方式：${record.methodComparison.legacyMethod}。前の記録との差のうち、これ以外はデータの更新による差`}</p>
+          </div>
+        )}
       </DetailsBox>
     </div>
   );

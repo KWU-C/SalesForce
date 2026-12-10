@@ -196,4 +196,32 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     const o = computeCash(inp, []);
     expect(o.dailyStandard.some((e) => e.cat === "出金:定例(過去の銀行明細)" && e.date === "2026-11-30" && e.amount === -2_000_000)).toBe(true);
   });
+
+  it("旧方式(比較用)は支払予定を置かず、賞与は前年同月の実績だけを見る(同じ入力で新旧の差を出す)", () => {
+    const inp = inputs();
+    inp.bonus = { "2026-12": { count: 10, fixed: 10, gross: 2_000_000, deductions: 510_000, net: 1_490_000, payDate: "2026-12-10", incomeTax: 200_000, socialEmployee: 300_000, employmentInsurance: 10_000 } };
+    const legacy = computeCash(inp, [], { legacyMethod: true });
+    const now = computeCash(inp, []);
+    const l = legacy.cases.find((c) => c.id === "standard")!.months[1];
+    const n = now.cases.find((c) => c.id === "standard")!.months[1];
+    expect(l.byCategory["出金:賞与"]).toBeUndefined(); // 前年12月の実績が無い
+    expect(n.end - l.end).toBe(-1_490_000);
+  });
+
+  it("毎月の社会保険料(定例)と賞与の社会保険料(支払予定)は、慎重で同じ日(1/29)に置いても両方1回ずつ数える。標準は2/1で期間外", () => {
+    const inp = { ...inputs(), bankSyncedThrough: "2026-12-20" };
+    // 12月賞与の社会保険料(登録済み・期日なし)。毎月の分(2,000,000)と金額が近い
+    inp.bonus = { "2026-12": { count: 10, fixed: 10, gross: 2_000_000, deductions: 510_000, net: 1_490_000, payDate: "2026-12-10", incomeTax: 200_000, socialEmployee: 300_000, employmentInsurance: 10_000 } };
+    inp.expenseDeals.push(deal({ type: "expense", issueDate: "2026-12-07", amount: 1_990_000, dueAmount: 1_990_000, details: [{ accountName: "法定福利費", amount: 990_000, description: "健康保険料（事業主負担分）" }, { accountName: "預り金", amount: 1_000_000, description: "健康保険料（預り分）" }] }));
+    const o = computeCash(inp, []);
+    const cau = o.cases.find((c) => c.id === "cautious")!.months[1];
+    const std = o.cases.find((c) => c.id === "standard")!.months[1];
+    expect(cau.byCategory["出金:賞与の社会保険料"]).toBe(-1_990_000);
+    expect(cau.byCategory["出金:定例(過去の銀行明細)"]).toBeLessThanOrEqual(-2_000_000);
+    expect(std.byCategory["出金:賞与の社会保険料"]).toBeUndefined();
+    const si = o.paymentSchedule.items.find((i) => i.id === "bonusSocialInsurance-2026-12")!;
+    expect(si).toMatchObject({ amountStatus: "登録済み", amount: 1_990_000, payDate: "2027-02-01", cautiousPayDate: "2027-01-29", inForecastMonth: null });
+    // 登録済みの取引(期日なし)は登録済みの出金としては置かれない(支払予定の1回だけ)
+    expect(o.dailyStandard.filter((e) => e.amount === -1_990_000)).toEqual([]);
+  });
 });

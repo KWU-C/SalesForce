@@ -1,5 +1,5 @@
 import { EXTERNAL_CASH_FLOW_CALCULATION_VERSION } from "../externalCashFlow";
-import { REFERENCE_FORECAST_ENGINE_VERSION, REFERENCE_FORECAST_SCHEMA_VERSION, type ReferenceForecastRecord } from "../referenceForecast";
+import { REFERENCE_FORECAST_ENGINE_VERSION, REFERENCE_FORECAST_SCHEMA_VERSION, type ReferenceForecastRecord, type ReferenceMethodComparison } from "../referenceForecast";
 import { addMonths } from "./calendar";
 import { computeCash } from "./cashEngine";
 import { computeReserves } from "./reserve";
@@ -24,6 +24,27 @@ export function buildReferenceForecastRecord(
   const M = base.slice(0, 7);
   const { events, summary } = matchSales(inp.sfProcesses, inp.incomeDeals, inp.partners, base, `${addMonths(M, -1)}-01`, `${addMonths(M, -2)}-01`);
   const cash = computeCash(inp, events);
+  // 同じ入力に旧方式を当てて、計算方法の修正による差を残す(データの更新による差と分けるため)
+  const legacyCash = computeCash(inp, events, { legacyMethod: true });
+  const methodComparison: ReferenceMethodComparison = {
+    legacyMethod: "reference-forecast-engine-2026-11-18（賞与は前年同月の振込額、人件費・納税の支払予定なし、定例の出金を外注の支払とも金額で重ねない判定）",
+    cases: cash.cases.map((c) => {
+      const lc = legacyCash.cases.find((x) => x.id === c.id);
+      return {
+        id: c.id,
+        months: c.months.map((m, i) => {
+          const lm = lc?.months[i];
+          const cats = new Set([...Object.keys(m.byCategory), ...Object.keys(lm?.byCategory ?? {})]);
+          const byCategoryDiff: Record<string, number> = {};
+          for (const k of cats) {
+            const d = (m.byCategory[k] ?? 0) - (lm?.byCategory[k] ?? 0);
+            if (d !== 0) byCategoryDiff[k] = d;
+          }
+          return { month: m.month, end: m.end, legacyEnd: lm?.end ?? m.end, diff: m.end - (lm?.end ?? m.end), byCategoryDiff };
+        }),
+      };
+    }),
+  };
   const reserves = computeReserves(inp, cash.paymentSchedule);
   const { monthEndReserve, paymentReserve } = reserves;
   const warnings = [
@@ -74,6 +95,7 @@ export function buildReferenceForecastRecord(
     ...(plCarriedFrom ? { plCarriedFrom } : {}),
     monthEndReserve,
     paymentReserve,
+    methodComparison,
     paymentSchedule: {
       items: cash.paymentSchedule.items.map(({ cautiousPayDate: _c, cautiousAmount: _a, registeredInForecast: _r, category: _g, ...rest }) => rest),
       assumptions: cash.paymentSchedule.assumptions,

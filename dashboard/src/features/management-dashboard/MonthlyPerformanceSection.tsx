@@ -14,6 +14,7 @@ import {
   wipStatusLabel,
 } from "./performanceView";
 import type { AmountField, PerformanceMonth } from "./performanceView";
+import { isWipValued } from "./wipTransfer";
 
 /** 金額の行(当期)と、その下の前年同月の行 */
 export function amountRows(months: PerformanceMonth[], field: AmountField, label: string, bold = false): PerformanceTableRow[] {
@@ -70,7 +71,7 @@ export function latestFetchedAt(dates: (Date | null)[]): Date | null {
 
 /**
  * ② 月次業績の推移(ユーザー確定、2026-10-27)。グラフ(単月の金額/累計粗利益率)と月次表(当月実績・累計・
- * 前年同期比較)。仕掛品振替は「反映あり/未検出」の事実だけを示し、月次決算の確定は判定しない。
+ * 前年同期比較)。仕掛品振替は「反映あり/未確認」の事実だけを示し、月次決算の確定は判定しない。
  */
 export function MonthlyPerformanceSection({
   months,
@@ -94,7 +95,7 @@ export function MonthlyPerformanceSection({
       cumulativeUpTo(months, i, "grossProfit", "previous"),
       cumulativeUpTo(months, i, "revenue", "previous")
     ),
-    noWipTransfer: m.current !== null && !m.current.wipTransferDetected,
+    noWipTransfer: m.current !== null && !isWipValued(m.current),
   }));
 
   const rows: PerformanceTableRow[] = [
@@ -108,7 +109,7 @@ export function MonthlyPerformanceSection({
       kind: "text",
       label: "仕掛品振替",
       values: months.map((m) => wipStatusLabel(m.current)),
-      note: "freeeの[製]期末仕掛品の当月の仕訳の有無",
+      note: "freeeの[製]期末仕掛品の当月末の評価計上（貸方）の有無",
     },
   ];
   const noWipMonths = monthsWithoutWipTransfer(months);
@@ -128,7 +129,7 @@ export function MonthlyPerformanceSection({
         {noWipMonths.length > 0 && (
           <p>
             ※ {noWipMonths.map((m) => `${m}月`).join("・")}
-            {"は仕掛品振替が未検出のため、単月の売上総利益・粗利益率が大きく振れることがあります。累計の粗利益率を中心にご確認ください。"}
+            {"は仕掛品振替（当月末の評価計上）が未確認のため、単月の売上総利益・粗利益率が大きく振れることがあります。累計の粗利益率を中心にご確認ください。"}
           </p>
         )}
         {fetchedAt && <p>データ取得日時（freee）: {formatDateTime(fetchedAt)}</p>}
@@ -139,7 +140,7 @@ export function MonthlyPerformanceSection({
           <p>売上総利益 ＝ 売上高 − 売上原価（仕掛品の期首・期末調整を含む）。営業利益 ＝ 売上総利益 − 販管費。経常利益 ＝ 営業利益 ＋ 営業外損益。</p>
           <p>累計・仕掛品振替反映分（経理確認済み）：期首から、経理確認で指定された月（指定が無い間は、月末後に取得しfreeeで仕掛品振替が確認できた月）までの月次の合計。概要の経営サマリーの上段と同じ。</p>
           <p>帳簿上の進捗：期首から当月までの月次の合計。当月はfreeeに登録済みの当月日付の取引を含む途中の値で、確定実績・予測ではない。概要の経営サマリーの下段と同じ。</p>
-          <p>仕掛品振替：freeeの[製]期末仕掛品の当月の仕訳の有無。未検出の月は単月の売上総利益・粗利益率が大きく振れることがある。</p>
+          <p>仕掛品振替：freeeの[製]期末仕掛品の当月末の評価計上（貸方）があれば「反映あり」。前月分の戻し（借方）だけの月・仕訳が無い月は、月末評価が未計上か0円評価かを判定できないため「未確認」とし、累計・仕掛品振替反映分に含めない（0円評価で確定した月は経理確認の対象月の指定で含める）。未確認の月は単月の売上総利益・粗利益率が大きく振れることがある。</p>
         </div>
       </details>
     </div>

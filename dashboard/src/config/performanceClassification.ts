@@ -35,5 +35,5 @@ export const MOTHER_PARTNER_ID = 109729525;
 export const EXPENSE_CATEGORIES_PL: readonly string[] = ["販売管理費", "営業外費用", "特別損失"];
 export const EXPENSE_CATEGORIES_CR: readonly string[] = ["労務費", "製造経費"];
 
-/** 仕掛品振替の有無を見る科目。その月にこの科目の借方・貸方の発生があれば「反映あり」 */
+/** 仕掛品振替を見る科目。当月の貸方(当月末の評価計上)があれば「反映あり」、借方(前月分の戻し)だけでは反映ありにしない(wipTransfer.ts) */
 export const WIP_CLOSING_ACCOUNT = "[製]期末仕掛品";

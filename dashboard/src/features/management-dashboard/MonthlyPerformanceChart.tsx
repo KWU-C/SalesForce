@@ -25,7 +25,7 @@ export interface PerformanceChartPoint {
   cumulativeGrossRate: number | null;
   /** 前年同期(前期の同じ月まで)の累計粗利益率(%) */
   previousCumulativeGrossRate: number | null;
-  /** 仕掛品振替が未検出の月。X軸に「*」を付ける */
+  /** 仕掛品振替(当月末の評価計上)が未確認の月。X軸に「*」を付ける */
   noWipTransfer: boolean;
 }
 
@@ -82,7 +82,7 @@ function ChartTooltip({
   return (
     <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-1)] px-3 py-2 text-sm shadow-sm">
       <p className="mb-1 text-xs text-[var(--text-muted)]">
-        {point.month}月{point.noWipTransfer && "（仕掛品振替 未検出）"}
+        {point.month}月{point.noWipTransfer && "（仕掛品振替 未確認）"}
       </p>
       {rows(point).map((r) => (
         <div key={r.label} className="flex items-center gap-2">
@@ -257,7 +257,7 @@ export function MonthlyPerformanceChart({ points }: { points: PerformanceChartPo
         </ResponsiveContainer>
       </div>
       {hasNoWip && (
-        <p className="text-xs text-[var(--text-muted)] lg:col-span-5">* 仕掛品振替が未検出の月</p>
+        <p className="text-xs text-[var(--text-muted)] lg:col-span-5">* 仕掛品振替（当月末の評価計上）が未確認の月</p>
       )}
     </div>
   );

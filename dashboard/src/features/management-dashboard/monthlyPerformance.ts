@@ -14,6 +14,7 @@ import {
   OUTSOURCING_ACCOUNT,
   WIP_CLOSING_ACCOUNT,
 } from "@/config/performanceClassification";
+import type { WipTransferAmounts } from "./wipTransfer";
 
 /**
  * 月次業績・採算の算出方法のバージョン。保存済みドキュメントのcalculationVersionがこれと異なる場合、
@@ -35,7 +36,7 @@ export interface PerformanceLine {
  * 単月の業績・採算(発生主義の損益ベース)。freeeの試算表の値をそのまま使い、取得できない行はnull。
  * 仕掛品の期首・期末調整は売上原価(当期製品製造原価)に含まれており、売上総利益に反映済み。
  */
-export interface MonthlyPerformance {
+export interface MonthlyPerformance extends WipTransferAmounts {
   revenue: number | null;
   /** 売上総利益 = 売上高 − 売上原価(freeeの売上総損益金額) */
   grossProfit: number | null;
@@ -59,8 +60,8 @@ export interface MonthlyPerformance {
   /** マザー関連支出(取引先がマザーの費用の合計。建物関連費用と一部重なるため合算しない) */
   motherExpense: number;
   motherLines: PerformanceLine[];
-  /** その月に仕掛品振替([製]期末仕掛品の借方・貸方)の発生があったか。月次決算の確定判定ではない */
-  wipTransferDetected: boolean;
+  // 仕掛品振替は wipReversal(借方=前月分の戻し)・wipValuation(貸方=当月末の評価計上)で持つ(wipTransfer.ts)。
+  // 旧形式の wipTransferDetected(借方・貸方どちらかがあれば true)は戻しだけの月も反映ありにするため使わない(2026-12-10)
 }
 
 /** Firestore(monthlyPerformanceSnapshots)へ保存する形。(fiscalYear, month)ごとに1件を上書きする */
@@ -161,7 +162,9 @@ export function extractMonthlyPerformance(reports: MonthlyTrialReports): Monthly
     buildingCandidateUnassigned: building.unassigned,
     motherExpense: sum(mother),
     motherLines: mother,
-    wipTransferDetected: wipRow !== null && (wipRow.debit_amount !== 0 || wipRow.credit_amount !== 0),
+    // 科目が試算表に無い(期中に一度も使っていない)場合は借方・貸方とも0円
+    wipReversal: wipRow?.debit_amount ?? 0,
+    wipValuation: wipRow?.credit_amount ?? 0,
   };
 }
 

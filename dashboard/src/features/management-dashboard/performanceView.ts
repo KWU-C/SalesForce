@@ -1,6 +1,7 @@
 // クライアントコンポーネント(MonthlyPerformanceChart)からも読み込むため、freee/Firestoreに依存する
 // モジュールは型以外importしない。
 import type { MonthlyPerformance } from "./monthlyPerformance";
+import { isWipValued, wipTransferStatusLabel } from "./wipTransfer";
 
 /** 1か月分の当期・前年同月の値。未取得の月はnull */
 export interface PerformanceMonth {
@@ -56,13 +57,13 @@ export function changeRate(current: number | null, previous: number | null): num
   return ((current - previous) / Math.abs(previous)) * 100;
 }
 
-/** その月の仕掛品振替の状況(事実のみ。月次決算の確定判定ではない) */
+/** その月の仕掛品振替の状況(事実のみ。月次決算の確定判定ではない)。反映あり=当月末の評価計上あり */
 export function wipStatusLabel(performance: MonthlyPerformance | null): string {
   if (performance === null) return "未取得";
-  return performance.wipTransferDetected ? "反映あり" : "未検出";
+  return wipTransferStatusLabel(performance);
 }
 
-/** 仕掛品振替が未検出の当期の月(暦月) */
+/** 仕掛品振替(当月末の評価計上)が確認できない当期の月(暦月) */
 export function monthsWithoutWipTransfer(months: PerformanceMonth[]): number[] {
-  return months.filter((m) => m.current !== null && !m.current.wipTransferDetected).map((m) => m.month);
+  return months.filter((m) => m.current !== null && !isWipValued(m.current)).map((m) => m.month);
 }

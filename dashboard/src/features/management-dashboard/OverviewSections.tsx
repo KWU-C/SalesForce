@@ -60,15 +60,15 @@ export interface PerformanceSummaryPart {
   failed: boolean;
   /** adjusted: 累計の最終月の決め方 */
   basis?: SummaryBasis;
-  /** adjusted: 月末を経過しているが対象外のため累計に含めなかった月 */
-  excludedMonths?: TargetMonth[];
+  /** adjusted: 月末を経過しているが対象外のため累計に含めなかった月。reason は月ごとの理由(戻しのみ等) */
+  excludedMonths?: (TargetMonth & { reason?: string })[];
 }
 
 function kindLabel(kind: "adjusted" | "progress", basis?: SummaryBasis): string {
   return kind === "progress" ? "帳簿上の進捗" : basis?.kind === "confirmed" ? "累計・経理確認済み" : "累計・仕掛品振替反映分";
 }
 
-/** 段ごとの注記(欠けた月・前年同期の欠け・仕掛品振替の未検出・対象外の月)。0円や他の値で代用しないことを明示する */
+/** 段ごとの注記(欠けた月・前年同期の欠け・仕掛品振替の未確認・対象外の月)。0円や他の値で代用しないことを明示する */
 function partNotes(kind: "adjusted" | "progress", part: PerformanceSummaryPart): Note[] {
   const { column, failed, basis, excludedMonths = [] } = part;
   const notes: Note[] = [];
@@ -78,9 +78,15 @@ function partNotes(kind: "adjusted" | "progress", part: PerformanceSummaryPart):
   if (excludedMonths.length > 0) {
     notes.push({
       tone: "serious",
-      text: `※ ${excludedMonths.map((m) => `${m.term}期${m.month}月`).join("・")}は月末を経過していますが、${
-        confirmed ? "経理確認の対象月に含まれていない" : "freeeで仕掛品振替が未検出の"
-      }ため、累計に含めていません（帳簿上の進捗には含みます）。`,
+      text: `※ ${excludedMonths
+        .map((m) => `${m.term}期${m.month}月${!confirmed && m.reason ? `（${m.reason}）` : ""}`)
+        .join("・")}は月末を経過していますが、${
+        confirmed
+          ? "経理確認の対象月に含まれていない"
+          : "仕掛品振替反映分の条件（月末後のfreee取得・当月末の仕掛品評価の計上）を確認できない（未確認の）"
+      }ため、累計に含めていません（帳簿上の進捗には含みます）。${
+        confirmed ? "" : "前月分の戻しだけの月・仕訳が無い月は、評価額が0円の場合もあるため自動では含めません。確定した月は経理確認の対象月で指定してください。"
+      }`,
     });
   }
   if (column === null) return notes;
@@ -102,11 +108,11 @@ function partNotes(kind: "adjusted" | "progress", part: PerformanceSummaryPart):
       kind === "adjusted" && confirmed
         ? {
             tone: "secondary",
-            text: `※ ${prefix}${monthList(column.noWipTransferMonths)}はfreeeで仕掛品振替が未検出ですが、経理確認の指定にもとづき累計に含めています。`,
+            text: `※ ${prefix}${monthList(column.noWipTransferMonths)}はfreeeで当月末の仕掛品評価の計上が未確認ですが、経理確認の指定にもとづき累計に含めています。`,
           }
         : {
             tone: "serious",
-            text: `※ ${prefix}${monthList(column.noWipTransferMonths)}はfreeeで仕掛品振替が未検出です。振替が入ると経常利益・営業利益が大きく変わることがあります。`,
+            text: `※ ${prefix}${monthList(column.noWipTransferMonths)}はfreeeで当月末の仕掛品評価の計上が未確認です。計上されると経常利益・営業利益が大きく変わることがあります。`,
           }
     );
   }
@@ -124,7 +130,7 @@ function partCaption(kind: "adjusted" | "progress", part: PerformanceSummaryPart
     kind === "adjusted"
       ? basis?.kind === "confirmed"
         ? `業績・採算タブの月次の合計。期首から、経理確認で指定された${t.month}月までです（${formatDateTime(basis.updatedAt)} 指定）`
-        : "業績・採算タブの月次の合計。期首から、月末後に取得しfreeeで仕掛品振替が確認できた月までです（暫定。経理確認の対象月を指定すると、その月までに切り替わります）"
+        : "業績・採算タブの月次の合計。期首から、月末後に取得しfreeeで当月末の仕掛品評価の計上が確認できた月までです（暫定。前月分の戻しだけの月は含めません。経理確認の対象月を指定すると、その月までに切り替わります）"
       : `${t.month}月分はfreeeに登録済みの${t.month}月日付の取引を含む途中の値です（当日までの確定実績・予測ではありません）`;
   return `${periodLabel(column)} ${kindLabel(kind, basis)}：${periodRange(column)}の累計（${column.months.length}ヶ月）／${fetchedLabel(column.fetchedFrom, column.fetchedTo)}／${detail}`;
 }

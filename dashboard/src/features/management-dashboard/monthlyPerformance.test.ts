@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FreeeTrialBalanceResponse, FreeeTrialBalanceRow } from "@/services/freee/freeeAccountingClient";
 import { MOTHER_PARTNER_ID } from "@/config/performanceClassification";
 import { extractMonthlyPerformance } from "./monthlyPerformance";
+import { isWipValued, wipTransferStatus } from "./wipTransfer";
 
 // 月指定の試算表は期首からの累計で返るため、単月値 = closing − opening になるよう opening を入れておく
 function total(category: string, amount: number, opening = 1000): FreeeTrialBalanceRow {
@@ -54,7 +55,7 @@ const plTotals = [
   total("経常損益金額", 700),
 ];
 
-function reports(options: { wipActivity: boolean }) {
+function reports(options: { wipActivity: boolean; wip?: { debit: number; credit: number } }) {
   const crTotals = [total("労務費", 5_000), total("製造経費", 1_500)];
   return {
     plByPartner: response([
@@ -77,7 +78,16 @@ function reports(options: { wipActivity: boolean }) {
       ...crTotals,
       account("製造経費", "[製]外注加工費", 700, { partners: [sub(5, "印刷会社", 700)] }),
       account("製造経費", "[製]業務委託費", 200, { partners: [sub(MOTHER_PARTNER_ID, "有限会社ティーシーディマザー", 200)] }),
-      account("期末仕掛品棚卸", "[製]期末仕掛品", 0, options.wipActivity ? { debit_amount: 9, credit_amount: 9 } : {}),
+      account(
+        "期末仕掛品棚卸",
+        "[製]期末仕掛品",
+        0,
+        options.wip
+          ? { debit_amount: options.wip.debit, credit_amount: options.wip.credit }
+          : options.wipActivity
+            ? { debit_amount: 9, credit_amount: 9 }
+            : {}
+      ),
     ]),
     crByItem: response([
       ...crTotals,
@@ -126,9 +136,17 @@ describe("extractMonthlyPerformance", () => {
     expect(p.motherExpense).toBe(430);
   });
 
-  it("仕掛品振替は[製]期末仕掛品の当月の借方・貸方の有無だけで判定する", () => {
-    expect(extractMonthlyPerformance(reports({ wipActivity: true })).wipTransferDetected).toBe(true);
-    expect(extractMonthlyPerformance(reports({ wipActivity: false })).wipTransferDetected).toBe(false);
+  it("仕掛品振替は[製]期末仕掛品の借方(前月分の戻し)と貸方(当月末の評価計上)を分けて持ち、貸方がある月だけ反映あり", () => {
+    const valued = extractMonthlyPerformance(reports({ wipActivity: false, wip: { debit: 55_345_068, credit: 76_108_253 } }));
+    expect(valued).toMatchObject({ wipReversal: 55_345_068, wipValuation: 76_108_253 });
+    expect(wipTransferStatus(valued)).toBe("valued");
+    // 50期11月の形: 10月末分の戻し(洗替)だけで、11月末の評価が無い → 反映ありにしない
+    const reversalOnly = extractMonthlyPerformance(reports({ wipActivity: false, wip: { debit: 76_108_253, credit: 0 } }));
+    expect(wipTransferStatus(reversalOnly)).toBe("reversalOnly");
+    expect(isWipValued(reversalOnly)).toBe(false);
+    // 期首月の形: 前月分の戻しが無く、月末評価だけ
+    expect(wipTransferStatus(extractMonthlyPerformance(reports({ wipActivity: false, wip: { debit: 0, credit: 100 } })))).toBe("valued");
+    expect(wipTransferStatus(extractMonthlyPerformance(reports({ wipActivity: false })))).toBe("noEntry");
   });
 
   it("区分の計が無い場合はnull(0円にしない)。使っていない科目は0円", () => {
@@ -138,6 +156,7 @@ describe("extractMonthlyPerformance", () => {
     expect(p.laborCost).toBeNull();
     expect(p.outsourcingCost).toBe(0);
     expect(p.buildingCost).toBe(0);
-    expect(p.wipTransferDetected).toBe(false);
+    expect(p).toMatchObject({ wipReversal: 0, wipValuation: 0 });
+    expect(wipTransferStatus(p)).toBe("noEntry");
   });
 });

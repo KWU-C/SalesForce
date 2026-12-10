@@ -20,7 +20,8 @@ function perf(revenue: number | null, grossProfit: number | null, wip = true): M
     buildingCandidateUnassigned: 0,
     motherExpense: 0,
     motherLines: [],
-    wipTransferDetected: wip,
+    wipReversal: 100,
+    wipValuation: wip ? 200 : 0,
   };
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MonthlyPerformanceSnapshot } from "./monthlyPerformance";
 import type { MonthEndCashSnapshot } from "./accountingReports";
 import {
+  excludedMonthReason,
   latestAdjustedMonth,
   monthsAfter,
   previousMonthInJst,
@@ -39,7 +40,9 @@ function snapshot(fiscalYear: number, month: number, values: Values, fetchedAt: 
     buildingCandidateUnassigned: 0,
     motherExpense: 0,
     motherLines: [],
-    wipTransferDetected: values.wip ?? true,
+    // wip: true=当月末の評価計上あり(前月分の戻しもあり)、false=前月分の戻しだけ
+    wipReversal: 100,
+    wipValuation: (values.wip ?? true) ? 200 : 0,
   };
 }
 
@@ -254,6 +257,49 @@ describe("経理調整済みの最終月", () => {
 
   it("どこにも無ければnull", () => {
     expect(latestAdjustedMonth(targetMonth(50, 10), lookupOf([]))).toBeNull();
+  });
+});
+
+describe("仕掛品振替: 前月分の戻しと当月末の評価計上の区別(2026-12-10)", () => {
+  const after = "2026-12-09T08:00:00Z";
+  const base = snapshot(2026, 9, { revenue: 1, ordinaryProfit: 1 }, after);
+  const at = (month: number, wipReversal: number | null, wipValuation: number | null) => ({
+    ...base,
+    month,
+    wipReversal,
+    wipValuation,
+  });
+
+  it("12/9調査時点の形(9月=評価のみ、10月=戻し＋評価、11月=戻しのみ)では9〜10月まで。11月は理由付きで対象外", () => {
+    const lookup = lookupOf([at(9, 0, 55_345_068), at(10, 55_345_068, 76_108_253), at(11, 76_108_253, 0)]);
+    const through = latestAdjustedMonth(targetMonth(50, 11), lookup);
+    expect(through?.key).toBe("2026-10");
+    expect(monthsAfter(through!, targetMonth(50, 11)).map((m) => excludedMonthReason(m, lookup))).toEqual(["前月分の戻しのみ"]);
+    const column = summarizePerformanceColumn(targetMonth(50, 11), lookup, { requireMonthEnd: true });
+    expect(column.noWipTransferMonths).toEqual([11]);
+  });
+
+  it("0円評価(戻しのみ・仕訳なし)は自動では含めず未確認。経理確認の指定があればその月まで含める", () => {
+    const lookup = lookupOf([at(9, 0, 100), at(10, 100, 0), at(11, 0, 0)]);
+    expect(latestAdjustedMonth(targetMonth(50, 11), lookup)?.key).toBe("2026-09");
+    expect(excludedMonthReason(targetMonth(50, 10), lookup)).toBe("前月分の戻しのみ");
+    expect(excludedMonthReason(targetMonth(50, 11), lookup)).toBe("仕訳なし");
+    const confirmed = resolveSummaryBasis({ throughMonth: "2026-11", updatedAt: after }, targetMonth(50, 11), lookup);
+    expect(confirmed).toMatchObject({ kind: "confirmed", through: targetMonth(50, 11) });
+  });
+
+  it("評価額が0円でない月は、前月分の戻しが無くても反映あり。前の月が未確認なら後の月は含めない", () => {
+    const lookup = lookupOf([at(9, 0, 100), at(10, 100, 0), at(11, 0, 300)]);
+    expect(latestAdjustedMonth(targetMonth(50, 11), lookup)?.key).toBe("2026-09");
+    expect(excludedMonthReason(targetMonth(50, 11), lookup)).toBe("当月末の評価計上あり、前の月が未確認");
+  });
+
+  it("借方・貸方を持たない旧形式の保存値(戻しだけでも反映ありにしていた)は未確認。未取得・月末前の取得も理由を返す", () => {
+    const lookup = lookupOf([at(9, null, null), { ...at(10, 0, 100), fetchedAt: new Date("2026-10-31T10:00:00Z") }]);
+    expect(latestAdjustedMonth(targetMonth(50, 11), lookup)).toBeNull();
+    expect(excludedMonthReason(targetMonth(50, 9), lookup)).toBe("再取得待ち");
+    expect(excludedMonthReason(targetMonth(50, 10), lookup)).toBe("月末後の取得なし");
+    expect(excludedMonthReason(targetMonth(50, 11), lookup)).toBe("未取得");
   });
 });
 

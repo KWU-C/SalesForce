@@ -16,7 +16,13 @@ interface FirestoreTimestampLike {
   toDate(): Date;
 }
 
-type StoredFields = Omit<MonthlyPerformanceSnapshot, "fetchedAt"> & { fetchedAt: FirestoreTimestampLike };
+// 2026-12-10より前の保存値は wipReversal・wipValuation を持たず、wipTransferDetected(戻しだけでも true)を持つ
+type StoredFields = Omit<MonthlyPerformanceSnapshot, "fetchedAt" | "wipReversal" | "wipValuation"> & {
+  fetchedAt: FirestoreTimestampLike;
+  wipReversal?: number;
+  wipValuation?: number;
+  wipTransferDetected?: boolean;
+};
 
 export interface MonthlyPerformanceStore {
   get(fiscalYear: number, month: number): Promise<MonthlyPerformanceSnapshot | null>;
@@ -24,7 +30,10 @@ export interface MonthlyPerformanceStore {
 }
 
 function toSnapshot(data: StoredFields): MonthlyPerformanceSnapshot {
-  return { ...data, fetchedAt: data.fetchedAt.toDate() };
+  // 旧形式の wipTransferDetected は判定に使わない(借方・貸方が無い保存値は「未確認」。次の更新で取り直す)
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { wipTransferDetected, wipReversal, wipValuation, ...rest } = data;
+  return { ...rest, wipReversal: wipReversal ?? null, wipValuation: wipValuation ?? null, fetchedAt: data.fetchedAt.toDate() };
 }
 
 function createFirestoreStore(): MonthlyPerformanceStore {

@@ -77,7 +77,7 @@ describe("経営サマリーの表", () => {
     expect(screen.getAllByText("比較不可")).toHaveLength(3);
     expect(screen.getByText(/9月–11月 帳簿上の進捗：11月は保存された値が無いため、累計を表示していません/)).toBeTruthy();
     expect(screen.getByText(/前年同期（49期）の11月が未取得/)).toBeTruthy();
-    expect(screen.getByText(/10月はfreeeで仕掛品振替が未検出です/)).toBeTruthy();
+    expect(screen.getByText(/10月はfreeeで当月末の仕掛品評価の計上が未確認です/)).toBeTruthy();
   });
 });
 
@@ -99,18 +99,18 @@ describe("仕掛品振替反映分・経理確認済みの累計", () => {
     expect(screen.getAllByRole("rowheader")[0].textContent).toBe("9月–10月累計・経理確認済み");
     expect(screen.getByText(/経理確認で指定された10月までです/)).toBeTruthy();
     expect(screen.getByText(/50期11月は月末を経過していますが、経理確認の対象月に含まれていないため/)).toBeTruthy();
-    expect(screen.getByText(/10月はfreeeで仕掛品振替が未検出ですが、経理確認の指定にもとづき累計に含めています/)).toBeTruthy();
+    expect(screen.getByText(/10月はfreeeで当月末の仕掛品評価の計上が未確認ですが、経理確認の指定にもとづき累計に含めています/)).toBeTruthy();
   });
 
   it("未指定なら暫定の仕掛品振替反映分。対象外の月を明示し、対象の月が無ければ累計を出さない", () => {
     render(
       <PerformanceSummaryTable
-        adjusted={{ column: column({ through: targetMonth(50, 9), months: [9] }), failed: false, excludedMonths: [targetMonth(50, 10)] }}
+        adjusted={{ column: column({ through: targetMonth(50, 9), months: [9] }), failed: false, excludedMonths: [{ ...targetMonth(50, 10), reason: "前月分の戻しのみ" }] }}
         progress={{ column: progressCol(), failed: false }}
       />
     );
     expect(screen.getAllByRole("rowheader")[0].textContent).toBe("9月累計・仕掛品振替反映分");
-    expect(screen.getByText(/50期10月は月末を経過していますが、freeeで仕掛品振替が未検出のため/)).toBeTruthy();
+    expect(screen.getByText(/50期10月（前月分の戻しのみ）は月末を経過していますが、仕掛品振替反映分の条件（月末後のfreee取得・当月末の仕掛品評価の計上）を確認できない（未確認の）ため、累計に含めていません.*評価額が0円の場合もあるため自動では含めません/)).toBeTruthy();
     cleanup();
     render(<PerformanceSummaryTable adjusted={{ column: null, failed: false }} progress={{ column: progressCol(), failed: false }} />);
     expect(screen.getByText(/経理確認の対象月が未指定で、仕掛品振替が確認できた月（月末後に取得したもの）も無い/)).toBeTruthy();

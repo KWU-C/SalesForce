@@ -34,6 +34,7 @@ import { ManagementTabs } from "@/features/management-dashboard/ManagementTabs";
 import { PerformanceSummaryTable, periodLabel } from "@/features/management-dashboard/OverviewSections";
 import type { PerformanceTableHeads } from "@/features/management-dashboard/PerformanceTable";
 import {
+  excludedMonthReason,
   monthsAfter,
   resolveSummaryBasis,
   previousMonthInJst,
@@ -58,6 +59,7 @@ import { isManagementDashboardAuthorized } from "@/config/managementDashboardAcc
 import { getFreeeConnectionStatus } from "@/repositories/freeeAuthRepository";
 import { buildFreeeAuthorizeUrl } from "@/services/freee/freeeTokenClient";
 import {
+  FISCAL_MONTH_ORDER,
   calendarYearForTermMonth,
   freeeFiscalYearForTerm,
   getCurrentFiscalPeriod,
@@ -443,7 +445,14 @@ export default async function ManagementPage() {
   const adjustedPerformance = adjustedThrough
     ? summarizePerformanceColumn(adjustedThrough, lookupPerformance, { requireMonthEnd: true })
     : null;
-  const unadjustedClosedMonths = adjustedThrough ? monthsAfter(adjustedThrough, previousMonthTarget) : [];
+  // 対象外の月は理由(戻しのみ・仕訳なし・未取得など)を付けて示す(2026-12-10)。累計が無い場合も期首から締まった月までを示す
+  const unadjustedClosedMonths = (
+    adjustedThrough
+      ? monthsAfter(adjustedThrough, previousMonthTarget)
+      : FISCAL_MONTH_ORDER.slice(0, FISCAL_MONTH_ORDER.indexOf(previousMonthTarget.month) + 1).map((m) =>
+          targetMonth(previousMonthTarget.term, m)
+        )
+  ).map((t) => ({ ...t, reason: excludedMonthReason(t, lookupPerformance) }));
   const progressPerformance = summarizePerformanceColumn(targetMonth(currentTerm, currentMonth), lookupPerformance, {
     requireMonthEnd: false,
   });

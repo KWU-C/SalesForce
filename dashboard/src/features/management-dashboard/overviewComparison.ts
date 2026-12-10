@@ -8,6 +8,7 @@ import {
 import { actualKindsDifference, monthEndBoundary, resolveCashPlanActual, targetMonthPeriod } from "./accountingReports";
 import type { MonthEndCashSnapshot } from "./accountingReports";
 import type { MonthlyPerformanceSnapshot } from "./monthlyPerformance";
+import { isWipValued, wipTransferReason } from "./wipTransfer";
 import type { LoanStatusSnapshot } from "./loanStatus";
 import type { CollateralDeductionSetting } from "./reserveSettings";
 
@@ -83,7 +84,7 @@ export interface PerformanceColumn {
   missingMonths: number[];
   /** 前年同期で、保存が無い月 */
   previousMissingMonths: number[];
-  /** 当期の対象月のうち、仕掛品振替が未検出の月 */
+  /** 当期の対象月のうち、仕掛品振替(当月末の評価計上)が確認できない月 */
   noWipTransferMonths: number[];
   /** 当期の対象月の取得日時の最古・最新。1か月も無ければnull */
   fetchedFrom: Date | null;
@@ -131,7 +132,10 @@ export function summarizePerformanceColumn(
     amounts,
     missingMonths: months.filter((_, i) => current[i] === null),
     previousMissingMonths: months.filter((_, i) => previous[i] === null),
-    noWipTransferMonths: months.filter((_, i) => current[i] !== null && !current[i]?.wipTransferDetected),
+    noWipTransferMonths: months.filter((_, i) => {
+      const snapshot = current[i];
+      return snapshot !== null && !isWipValued(snapshot);
+    }),
     fetchedFrom: fetched.length === 0 ? null : new Date(Math.min(...fetched)),
     fetchedTo: fetched.length === 0 ? null : new Date(Math.max(...fetched)),
   };
@@ -222,7 +226,8 @@ export function nextTargetMonth(target: TargetMonth): TargetMonth {
 /**
  * 経理調整済みの最終月(2026-11-16、ユーザー確認: 経理報告の「売上高累計・経常利益累計」は期首から経理の月次処理が
  * 済んだ月までの累計で、50期9月はfreeeの月次業績と円単位で一致)。締まった月(latestClosed)の期の期首から順に、
- * 「月末後にfreeeから取得済み」かつ「仕掛品振替あり」が途切れずに続く最後の月を返す。当期に1か月も無ければ前期で
+ * 「月末後にfreeeから取得済み」かつ「仕掛品振替あり(当月末の評価計上あり。前月分の戻しだけの月は含めない、
+ * 2026-12-10)」が途切れずに続く最後の月を返す。当期に1か月も無ければ前期で
  * 同じように探す。freeeから月次決算の確定は取れないため、仕掛品振替の有無を経理調整の目印にする(推定)。
  */
 export function latestAdjustedMonth(latestClosed: TargetMonth, lookup: PerformanceLookup): TargetMonth | null {
@@ -233,7 +238,7 @@ export function latestAdjustedMonth(latestClosed: TargetMonth, lookup: Performan
       if (
         snapshot === null ||
         snapshot.fetchedAt.getTime() < monthEndBoundary(targetMonth(term, month).key).getTime() ||
-        !snapshot.wipTransferDetected
+        !isWipValued(snapshot)
       ) {
         break;
       }
@@ -245,6 +250,18 @@ export function latestAdjustedMonth(latestClosed: TargetMonth, lookup: Performan
   if (current !== null) return targetMonth(latestClosed.term, current);
   const previous = lastAdjusted(latestClosed.term - 1, FISCAL_MONTH_ORDER);
   return previous === null ? null : targetMonth(latestClosed.term - 1, previous);
+}
+
+/**
+ * 月末を経過しているが「累計・仕掛品振替反映分」に含めなかった月の理由(2026-12-10)。対象期間を月ごとに明示するため。
+ * 途中の月が未確認だと、その後の月は評価計上があっても含めない(累計は期首から途切れずに続く月まで)。
+ */
+export function excludedMonthReason(target: TargetMonth, lookup: PerformanceLookup): string {
+  const snapshot = lookup(target.fiscalYear, target.month);
+  if (snapshot === null) return "未取得";
+  if (snapshot.fetchedAt.getTime() < monthEndBoundary(target.key).getTime()) return "月末後の取得なし";
+  if (isWipValued(snapshot)) return "当月末の評価計上あり、前の月が未確認";
+  return wipTransferReason(snapshot);
 }
 
 /** after の翌月から through までの月(after が through 以降なら空)。期をまたいでもよい */

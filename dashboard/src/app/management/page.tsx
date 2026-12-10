@@ -159,6 +159,8 @@ export default async function ManagementPage() {
   let loanStatusError = false;
   // 前月末の借入残高(概要「資金残高（前月末実績）」)。保存済みの値を読むだけでfreeeは呼ばない
   let previousMonthLoanSnapshot: LoanStatusSnapshot | null = null;
+  // 資金サマリーの実績2か月の短期借入控除(2026-12-10)。同じ月末の借入状況の保存値(月末後に取得したものだけ使う)
+  let fundActualLoanSnapshots: (LoanStatusSnapshot | null)[] = [];
   let fundReserve: FundReserve | null = null;
   let previousFundReserveCore: FundReserveCoreSnapshot | null = null;
   let fundReserveFetchedAt: Date | null = null;
@@ -237,6 +239,14 @@ export default async function ManagementPage() {
       } catch {
         console.error("[management page] 前月末の借入状況の読み込みに失敗しました");
       }
+      fundActualLoanSnapshots = await Promise.all(
+        actualTargets(previousMonthTarget).map((t) =>
+          getLoanStatusSnapshot(t.fiscalYear, t.month).catch(() => {
+            console.error(`[management page] ${t.term}期${t.month}月末の借入状況の読み込みに失敗しました`);
+            return null;
+          })
+        )
+      );
       try {
         const fundReserveCore = await getOrFetchFundReserveCore(currentFiscalYear, currentMonth, {
           forceRefresh: false,
@@ -469,7 +479,9 @@ export default async function ManagementPage() {
   // 概要(2026-11-13、11-16更新): 経営サマリー(経理確認済み/仕掛品振替反映分の累計)→経営サマリー(帳簿上の進捗)→資金サマリー(現在)→資金残高(前月末実績)。経理の資金繰り予定は概要に出さない(財務・資金繰りタブで基準日付きで参照)
   // 概要「資金サマリー」: 実績は締まった直近2か月の月末(freee)、予測は当月末(参考予測の標準ケース)
   const lookupCashFlow = (t: TargetMonth) => cashFlowByMonth.find((c) => c?.fiscalYear === t.fiscalYear && c.month === t.month) ?? null;
-  const fundActualRows = actualTargets(previousMonthTarget).map((t) => buildActualRow(t, lookupCashFlow(t), now));
+  const fundActualRows = actualTargets(previousMonthTarget).map((t, i) =>
+    buildActualRow(t, lookupCashFlow(t), now, fundActualLoanSnapshots[i] ?? null)
+  );
   const fundForecast = buildForecastState(referenceForecast, targetMonth(currentTerm, currentMonth));
 
   // 財務・資金繰り「残高・借入（対象日別）」(2026-11-18): 前月末(実績、月末後の取得のみ)と当月末の帳簿残高(登録済み分)

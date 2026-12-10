@@ -1,7 +1,8 @@
 import { previousFiscalTermMonth } from "@/config/fiscalPeriods";
 import { resolveCashPlanActual } from "./accountingReports";
 import type { MonthEndCashSnapshot } from "./accountingReports";
-import { targetMonth, type TargetMonth } from "./overviewComparison";
+import { summarizePreviousMonthLoans, targetMonth, type TargetMonth } from "./overviewComparison";
+import type { LoanStatusSnapshot } from "./loanStatus";
 import type { ReferenceForecastRecord, ReferenceMonthEndReserveMonth, ReferencePaymentReserveItem } from "./referenceForecast";
 
 /**
@@ -15,7 +16,20 @@ import type { ReferenceForecastRecord, ReferenceMonthEndReserveMonth, ReferenceP
  */
 
 export type FundActualRow =
-  | { kind: "actual"; target: TargetMonth; status: "fetched"; checkingSavings: number; depositTotal: number; fetchedAt: Date }
+  | {
+      kind: "actual";
+      target: TargetMonth;
+      status: "fetched";
+      checkingSavings: number;
+      depositTotal: number;
+      fetchedAt: Date;
+      /**
+       * 同じ月末のfreeeの短期借入金(借入状況の保存値のうち月末後に取得したもの、2026-12-10)。
+       * 予測記録の控除額には依存しない。未取得ならnull(0円とは区別する)
+       */
+      shortTermBorrowing: number | null;
+      shortTermFetchedAt: Date | null;
+    }
   | { kind: "actual"; target: TargetMonth; status: "notFetched" };
 
 export interface FundForecastRow {
@@ -44,9 +58,15 @@ export function actualTargets(previousMonth: TargetMonth): TargetMonth[] {
   return [targetMonth(before.term, before.month), previousMonth];
 }
 
-export function buildActualRow(target: TargetMonth, snapshot: MonthEndCashSnapshot | null, now: Date): FundActualRow {
+export function buildActualRow(
+  target: TargetMonth,
+  snapshot: MonthEndCashSnapshot | null,
+  now: Date,
+  loanSnapshot: LoanStatusSnapshot | null = null
+): FundActualRow {
   const actual = resolveCashPlanActual(target.key, snapshot, now);
   if (actual.status !== "fetched") return { kind: "actual", target, status: "notFetched" };
+  const loans = summarizePreviousMonthLoans(target, loanSnapshot);
   return {
     kind: "actual",
     target,
@@ -54,6 +74,8 @@ export function buildActualRow(target: TargetMonth, snapshot: MonthEndCashSnapsh
     checkingSavings: actual.checkingSavings,
     depositTotal: actual.checkingSavings + actual.timeDeposit,
     fetchedAt: new Date(actual.fetchedAt),
+    shortTermBorrowing: loans.status === "fetched" ? loans.shortTerm : null,
+    shortTermFetchedAt: loans.status === "fetched" ? loans.fetchedAt : null,
   };
 }
 
@@ -136,7 +158,8 @@ export function reserveDeductions(record: ReferenceForecastRecord): ReserveDeduc
  * 概要の主表の1行(2026-11-17、経理資料と比べられる計算構成)。
  * 預金総合計 − 控除額(freeeの短期借入金) = 短期借入控除後
  * 短期借入控除後 − 納税・賞与の準備額 = 準備額控除後の参考残高
- * 控除額・準備額は保存済みの記録(monthEndReserve)の同じ月末の値。無ければ null(表示しない)
+ * 控除額: 実績の月は同じ月末のfreeeの短期借入金(借入状況の保存値、2026-12-10。予測記録が無くても出す)、
+ * 予測の月は保存済みの記録(monthEndReserve)の値。準備額はどちらも記録の値。無ければ null(表示しない、0円にしない)
  */
 export interface FundComparisonRow {
   target: TargetMonth;
@@ -166,11 +189,12 @@ export function buildComparisonRows(
     target: TargetMonth,
     kind: "actual" | "forecast",
     deposits: { checkingSavings: number; depositTotal: number } | null,
-    missingReason: string | null
+    missingReason: string | null,
+    actualShortTerm: number | null = null
   ): FundComparisonRow => {
     const expectKind = kind === "actual" ? "実績" : "予測";
     const rm = months.find((m) => m.month === target.key && m.kind === expectKind) ?? null;
-    const deduction = rm?.shortTermBorrowing ?? null;
+    const deduction = kind === "actual" ? actualShortTerm : (rm?.shortTermBorrowing ?? null);
     const reserve = rm?.reserveTotal ?? null;
     const afterDeduction = deposits && deduction !== null ? deposits.depositTotal - deduction : null;
     return {
@@ -190,7 +214,7 @@ export function buildComparisonRows(
   };
   const rows = actualRows.map((r) =>
     r.status === "fetched"
-      ? make(r.target, "actual", r, null)
+      ? make(r.target, "actual", r, null, r.shortTermBorrowing)
       : make(r.target, "actual", null, "月末後にfreeeから取得した値が無いため表示していません")
   );
   rows.push(

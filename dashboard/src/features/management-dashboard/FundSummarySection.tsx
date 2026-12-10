@@ -87,8 +87,9 @@ export function FundSummarySection({
         </p>
         <p>
           {reserve
-            ? `準備額（推計）・控除額：計算 ${formatIsoMinute(times?.reserveComputedAt ?? reserve.fetchedAt)}（freeeの値から算出し記録に保存）。自動更新はせず、財務・資金繰りタブの再計算で更新`
-            : "準備額（推計）・控除額：保存済みの記録に無いため表示していません"}
+            ? `準備額（推計）・予測の月の控除額：計算 ${formatIsoMinute(times?.reserveComputedAt ?? reserve.fetchedAt)}（freeeの値から算出し記録に保存）。自動更新はせず、財務・資金繰りタブの再計算で更新`
+            : "準備額（推計）・予測の月の控除額：保存済みの記録に無いため表示していません"}
+          {"。実績の月の短期借入控除は、freeeの同じ月末の短期借入金（月末後に取得した借入状況）です"}
         </p>
       </div>
 
@@ -182,8 +183,27 @@ function yenOrNone(v: number): string {
 function ReserveMonthFormula({ row }: { row: FundComparisonRow }) {
   const m = row.target.month;
   const rm = row.reserveMonth;
-  if (row.missingReason !== null || !rm || row.depositTotal === null || row.afterDeduction === null || row.afterReserve === null) {
-    return <li>{`${m}月末：${row.missingReason ?? "控除額・準備額が記録に無いため算出していません"}`}</li>;
+  if (row.missingReason !== null || row.depositTotal === null) {
+    return <li>{`${m}月末：${row.missingReason ?? "預金残高が無いため算出していません"}`}</li>;
+  }
+  const depositLines = (
+    <>
+      <span>{`預金合計（控除前） ${yen(row.depositTotal)} ＝ 当座・普通預金 ${yen(row.checkingSavings ?? 0)} ＋ 定期預金 ${yen(row.timeDeposit ?? 0)}`}</span>
+      {row.afterDeduction !== null && row.deduction !== null ? (
+        <span>{`預金総合計（差引） ${yen(row.afterDeduction)} ＝ 預金合計（控除前） ${yen(row.depositTotal)} − 短期借入金 ${yen(row.deduction)}${row.kind === "actual" ? "（freeeの同じ月末の残高）" : ""}`}</span>
+      ) : (
+        <span>{`預金総合計（差引）：${row.kind === "actual" ? "同じ月末の短期借入金（freee）を月末後に取得していない" : "控除額が記録に無い"}ため算出していません`}</span>
+      )}
+    </>
+  );
+  if (!rm || row.afterDeduction === null || row.afterReserve === null) {
+    return (
+      <li className="flex flex-col gap-0.5">
+        <span className="font-medium text-[var(--text-primary)]">{`${m}月末（${row.kind === "actual" ? "実績" : "予測"}）`}</span>
+        {depositLines}
+        <span>納税・賞与の準備額（推計）：記録に無いため算出していません</span>
+      </li>
+    );
   }
   const t = rm.consumptionTax;
   const b = rm.bonus;
@@ -197,8 +217,7 @@ function ReserveMonthFormula({ row }: { row: FundComparisonRow }) {
   return (
     <li className="flex flex-col gap-0.5">
       <span className="font-medium text-[var(--text-primary)]">{`${m}月末（${rm.kind}）`}</span>
-      <span>{`預金合計（控除前） ${yen(row.depositTotal)} ＝ 当座・普通預金 ${yen(row.checkingSavings ?? 0)} ＋ 定期預金 ${yen(row.timeDeposit ?? 0)}`}</span>
-      <span>{`預金総合計（差引） ${yen(row.afterDeduction)} ＝ 預金合計（控除前） ${yen(row.depositTotal)} − 短期借入金 ${yen(rm.shortTermBorrowing)}`}</span>
+      {depositLines}
       <span>{`消費税の準備額 ${yenOrNone(t.amount)} ＝ ${taxTerms.join(" ")}`}</span>
       <span>{`賞与の準備額 ${yenOrNone(b.amount)} ＝ 見込額 ${yen(b.estimate)} × ${b.elapsedMonths}/${b.spanMonths}か月`}</span>
       <span>{`準備額控除後 ${yen(row.afterReserve)} ＝ 預金総合計（差引） ${yen(row.afterDeduction)} − 納税・賞与の準備額（推計） ${yen(rm.reserveTotal)}`}</span>

@@ -1,3 +1,4 @@
+import type { LoanStatusSnapshot } from "./loanStatus";
 import { describe, expect, it } from "vitest";
 import {
   actualTargets,
@@ -89,7 +90,22 @@ describe("支払準備の控除後残高", () => {
 describe("資金サマリーの主表(控除額・準備額)", () => {
   const now = new Date("2026-11-17T00:00:00Z");
   const snap = (cs: number, td: number) => ({ cashClosing: cs + td, checkingSavingsClosing: cs, timeDepositClosing: td, cashOnHandClosing: 0, fetchedAt: new Date("2026-11-16T08:00:00Z") });
-  const actualRows = [buildActualRow(targetMonth(50, 9), snap(1500, 480), now), buildActualRow(targetMonth(50, 10), snap(1200, 490), now)];
+  const loan = (fiscalYear: number, month: number, shortTerm: number, fetchedAt: string) =>
+    ({
+      fiscalYear,
+      month,
+      fetchedAt: new Date(fetchedAt),
+      lines: [{ key: "shortTerm", label: "短期借入金", openingBalance: 0, currentBalance: shortTerm, newBorrowing: 0, repayment: 0 }],
+      totalOpening: 0,
+      totalCurrent: shortTerm,
+      totalNewBorrowing: 0,
+      totalRepayment: 0,
+      netChange: 0,
+    }) as LoanStatusSnapshot;
+  const actualRows = [
+    buildActualRow(targetMonth(50, 9), snap(1500, 480), now, loan(2026, 9, 800, "2026-10-01T08:00:00Z")),
+    buildActualRow(targetMonth(50, 10), snap(1200, 490), now, loan(2026, 10, 800, "2026-11-16T08:00:00Z")),
+  ];
 
   it("短期借入控除後＝預金総合計−短期借入、参考残高＝控除後−(消費税＋賞与の準備額)", () => {
     const rows = buildComparisonRows(actualRows, buildForecastState(fixtureRecord(), targetMonth(50, 11)), fixtureRecord());
@@ -100,13 +116,42 @@ describe("資金サマリーの主表(控除額・準備額)", () => {
     ]);
   });
 
-  it("実績の行に予測の値を当てない・記録に無い月は控除額・準備額を出さない", () => {
+  it("実績の行に予測の値を当てない・記録に無い月は準備額を出さない(控除額は同じ月末のfreeeの短期借入金)", () => {
     const rec = fixtureRecord();
     rec.monthEndReserve!.months = rec.monthEndReserve!.months.map((m) => (m.month === "2026-10" ? { ...m, kind: "予測" as const } : m));
     const rows = buildComparisonRows(actualRows, buildForecastState(rec, targetMonth(50, 11)), rec);
-    expect(rows[1]).toMatchObject({ depositTotal: 1690, deduction: null, afterDeduction: null, reserve: null, afterReserve: null });
+    expect(rows[1]).toMatchObject({ depositTotal: 1690, deduction: 800, afterDeduction: 890, reserve: null, afterReserve: null });
     const none = buildComparisonRows(actualRows, buildForecastState(null, targetMonth(50, 11)), null);
     expect(none[2].missingReason).toContain("参考予測の記録がありません");
+  });
+
+  it("実績の月(12/9調査時点の11月末)は予測記録に控除額が無くても freee の月末残高から差引を出す。未取得は0円にせず null", () => {
+    const at = new Date("2026-12-10T00:00:00Z");
+    const nov = { cashClosing: 0, checkingSavingsClosing: 66_630_173, timeDepositClosing: 43_709_694, cashOnHandClosing: 0, fetchedAt: new Date("2026-12-08T09:02:00Z") };
+    const rows = buildComparisonRows(
+      [buildActualRow(targetMonth(50, 11), nov, at, loan(2026, 11, 80_000_000, "2026-12-08T09:02:11Z"))],
+      buildForecastState(null, targetMonth(50, 12)),
+      null
+    );
+    expect(rows[0]).toMatchObject({
+      checkingSavings: 66_630_173,
+      timeDeposit: 43_709_694,
+      deduction: 80_000_000,
+      afterDeduction: 30_339_867,
+      reserve: null,
+      afterReserve: null,
+    });
+    // 借入状況が無い・月末前の取得しか無い → 控除額・差引は null(「—」表示)。0円の短期借入金は 0 として差し引く
+    const missing = buildComparisonRows([buildActualRow(targetMonth(50, 11), nov, at, null)], buildForecastState(null, targetMonth(50, 12)), null);
+    expect(missing[0]).toMatchObject({ deduction: null, afterDeduction: null });
+    const early = buildActualRow(targetMonth(50, 11), nov, at, loan(2026, 11, 80_000_000, "2026-11-30T09:00:00Z"));
+    expect(early).toMatchObject({ shortTermBorrowing: null });
+    const zero = buildComparisonRows(
+      [buildActualRow(targetMonth(50, 11), nov, at, loan(2026, 11, 0, "2026-12-08T09:02:11Z"))],
+      buildForecastState(null, targetMonth(50, 12)),
+      null
+    );
+    expect(zero[0]).toMatchObject({ deduction: 0, afterDeduction: 110_339_867 });
   });
 
   it("記録の検査: 準備額の合計が内訳と一致しないものは保存しない", () => {

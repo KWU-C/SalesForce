@@ -859,6 +859,22 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     cases,
     dec31Receipts,
     checks: {
+      // 基準日の翌日〜銀行明細の最終同期日(2026-12-10): 日別予測に置いた入出金と、実際の銀行明細(処理済み・未処理)。
+      // 起点にも予測にも入らない入出金・重複が無いかを、記録だけで照合するため(口座間の振替は銀行明細の合計で相殺される)
+      postBase: (() => {
+        const through = inp.bankStatementsThrough ?? BASE;
+        const placed = dailyStandard.filter((e) => e.date > BASE && e.date <= through).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+        const bank = inp.walletTxns.filter((t) => t.walletableType === "bank_account" && t.date > BASE && t.date <= through);
+        const signed = (t: RfWalletTxn) => (t.entrySide === "income" ? t.amount : -t.amount);
+        return {
+          from: BASE,
+          through,
+          placed: placed.map(({ date, amount, cat, group, basis }) => ({ date, amount, cat, group, basis })),
+          placedTotal: placed.reduce((a, e) => a + e.amount, 0),
+          bankProcessed: bank.filter((t) => t.status !== 1).reduce((a, t) => a + signed(t), 0),
+          bankUnprocessed: bank.filter((t) => t.status === 1).map((t) => ({ date: t.date, amount: signed(t), walletableId: t.walletableId })),
+        };
+      })(),
       ownTransfers: checks.ownTransfers,
       excludedFromBulk: [...checks.excludedFromBulk.entries()].map(([key, amount]) => {
         const [c, m, cls] = key.split("\u0000");

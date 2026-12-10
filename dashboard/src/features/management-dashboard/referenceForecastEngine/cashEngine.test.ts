@@ -245,6 +245,8 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     const o = computeCash(inp, []);
     expect(o.dailyStandard.filter((e) => e.amount === -500_000).map((e) => [e.date, e.cat])).toEqual([["2026-11-20", "出金:一般経費"]]);
     expect(o.dailyStandard.filter((e) => e.amount === 800_000).map((e) => e.date)).toEqual(["2026-11-18"]);
+    // 基準日の翌日〜最終同期日の照合用の記録(この入力は最終同期日を持たないため基準日まで=空)
+    expect((o.checks.postBase as { placed: unknown[] }).placed).toEqual([]);
   });
 
   it("登録済みの賞与・給与の取引は、支払予定・給与明細の推計と重ねない(人件費として一般経費の推計からも引かない)", () => {

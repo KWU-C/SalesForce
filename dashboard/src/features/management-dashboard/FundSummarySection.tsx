@@ -82,7 +82,7 @@ export function FundSummarySection({
         </p>
         <p>
           {forecast.status === "available"
-            ? `予測：資金の参考予測の標準ケース（銀行明細の最終同期日 ${times?.bankSyncedThrough ?? forecast.baseDate}／予測の計算 ${formatIsoMinute(forecast.computedAt)}）`
+            ? `予測：資金の参考予測の標準ケース（予測の基準日 ${forecast.baseDate}／銀行明細の最終同期日 ${times?.bankSyncedThrough ?? forecast.baseDate}／予測の計算 ${formatIsoMinute(forecast.computedAt)}）`
             : `予測：${forecast.reason}`}
         </p>
         <p>
@@ -474,7 +474,7 @@ export function PaymentReserveSection({ record }: { record: ReferenceForecastRec
           次に支払う額と時期（freeeの実績・予定から集計）。概要の「納税・賞与の準備額」（月末までに発生した分の積立の目安）とは別の計算で、会計上の引当金残高でもありません。
         </p>
         <ul className="text-[var(--text-secondary)]">
-          <li>{`対象：銀行明細の最終同期日 ${record.bankSyncedThrough ?? record.baseDate}（予測の基準日）`}</li>
+          <li>{`対象：予測の基準日 ${record.baseDate}（銀行明細の最終同期日 ${record.bankSyncedThrough ?? record.baseDate}）`}</li>
           <li>{`支払見込額の計算日時：${formatIsoMinute(record.reserveComputedAt ?? record.createdAt)}／データ取得日時（freee）：${formatIsoMinute(reserve.fetchedAt)}`}</li>
           <li>{`将来支払控除後に使う月末予測の計算日時：${formatIsoMinute(forecastComputedAt(record))}${record.computeMode === "devRecompute" ? "（DEVの再計算。自動更新なし）" : record.computeMode === "prodRecompute" ? "（本番の再計算。自動更新なし）" : record.derivedFrom ? "（支払見込額の追加時に予測は再計算していない）" : "（手動計算。自動更新なし）"}`}</li>
         </ul>

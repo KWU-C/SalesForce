@@ -12,7 +12,10 @@ const buildMock = vi.fn();
 vi.mock("@/services/iap/verifyIapJwt", () => ({ verifyIapJwt: verifyIapJwtMock }));
 vi.mock("@/features/management-dashboard/referenceForecast", () => ({ isReferenceForecastEnabled: enabledMock }));
 vi.mock("@/repositories/referenceForecastRepository", () => ({ getLatestReferenceForecast: latestMock, addReferenceForecast: addMock }));
-vi.mock("@/features/management-dashboard/referenceForecastEngine/collectInputs", () => ({ collectReferenceForecastInputs: collectMock }));
+vi.mock("@/features/management-dashboard/referenceForecastEngine/collectInputs", () => ({
+  collectReferenceForecastInputs: collectMock,
+  ReferenceForecastInputError: class ReferenceForecastInputError extends Error {},
+}));
 vi.mock("@/features/management-dashboard/referenceForecastEngine/buildRecord", () => ({ buildReferenceForecastRecord: buildMock }));
 
 const { POST } = await import("./route");
@@ -91,6 +94,18 @@ describe("POST /api/reference-forecast/recompute", () => {
     const res = await post();
     expect(res.status).toBe(500);
     expect((await res.json()).message).toContain("FreeeReadError");
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  it("基準日を決められなければ409で、記録は追加しない(前の記録を使う)", async () => {
+    const { ReferenceForecastInputError } = await import("@/features/management-dashboard/referenceForecastEngine/collectInputs");
+    enabledMock.mockReturnValue(true);
+    verifyIapJwtMock.mockResolvedValue({ ok: true, email: allowed });
+    latestMock.mockResolvedValue(null);
+    collectMock.mockRejectedValue(new ReferenceForecastInputError("未処理の銀行明細が残っているため、予測の基準日を決められません"));
+    const res = await post();
+    expect(res.status).toBe(409);
+    expect((await res.json()).message).toContain("基準日を決められません");
     expect(addMock).not.toHaveBeenCalled();
   });
 });

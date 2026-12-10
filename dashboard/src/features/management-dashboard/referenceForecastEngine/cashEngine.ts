@@ -33,7 +33,7 @@ export type CaseId = "standard" | "cautious" | "yearEndSlip" | "cautiousYearEndS
 type Assume = "標準" | "慎重";
 type YearEnd = "to_12_30" | "receipts_to_next_year";
 type Acct = "当座普通" | "定期";
-type PayClass = "借入返済" | "税・社会保険" | "外注" | "一般経費";
+type PayClass = "借入返済" | "税・社会保険" | "外注" | "一般経費" | "人件費";
 
 const CASES: Record<CaseId, { label: string; assume: Assume; yearEnd: YearEnd }> = {
   standard: { label: "標準", assume: "標準", yearEnd: "to_12_30" },
@@ -57,6 +57,8 @@ const TAX_SOCIAL = ["法定福利費", "預り金", "租税公課", "未払法�
 export function payClass(d: RfDeal): PayClass {
   const names = d.details.map((x) => x.accountName);
   if (names.some((n) => n.includes("借入"))) return "借入返済";
+  // 給与・賞与の取引(2026-12-10)。一般経費に入れると、10日前後・月末の振込の推計から差し引かれてしまう
+  if (names.some((n) => /賞与|給料|役員報酬|賃金/.test(n) && !/引当/.test(n))) return "人件費";
   if (names.length > 0 && names.every((n) => TAX_SOCIAL.some((k) => n.includes(k)))) return "税・社会保険";
   if (names.some((n) => n.includes("外注"))) return "外注";
   return "一般経費";
@@ -430,7 +432,13 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     const out: (Omit<Ev, "acct" | "pclass"> & { sfKind?: string })[] = [];
     for (const d of inp.incomeDeals) {
       const dd = d.dueDate ?? "";
-      const due = asof(d);
+      // 基準日より後に決済済みの入金は、決済日に置く(起点残高に入っていないため。2026-12-10)
+      for (const p of d.payments) {
+        if (p.date > BASE && p.date <= WIN[N][1] && p.walletableType === "bank_account") {
+          out.push({ date: p.date, amount: p.amount, cat: "入金:売掛", group: "登録済み", basis: "登録済み(freeeで基準日より後に決済済み)" });
+        }
+      }
+      const due = d.dueAmount;
       if (!(d.issueDate <= BASE && due > 0 && dd >= WIN[M][0] && dd <= WIN[N][1])) continue;
       if (d.partnerId !== null && notesPartners.has(d.partnerId)) {
         rec.notes.push({ due: dd, amount: due, assumedCashMonth: ym(monthEndNext(monthEndNext(dd))) });
@@ -522,13 +530,15 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
 
     for (const d of inp.expenseDeals) {
       const dd = d.dueDate ?? "";
-      const due = asof(d);
-      // 支払は発生日が基準日より後でも、登録済み(借入返済の予定など)なら数える(2026-11-18、Python版は発生日で絞って12月の借入返済が漏れていた)
-      if (due > 0 && inWin(dd) && !reimbIds.has(d.id)) {
-        const c = payClass(d);
-        const cat = { 借入返済: "出金:借入返済", "税・社会保険": "出金:税社保", 外注: "出金:外注", 一般経費: "出金:一般経費" }[c];
-        ev(dd, -due, cat, "登録済み", "登録済み(freeeの未決済の支払)", "当座普通", c);
+      if (reimbIds.has(d.id)) continue;
+      const c = payClass(d);
+      const cat = { 借入返済: "出金:借入返済", "税・社会保険": "出金:税社保", 外注: "出金:外注", 一般経費: "出金:一般経費", 人件費: "出金:給与・賞与(登録済み)" }[c];
+      // 基準日より後に決済済みの支払は、決済日に置く(起点残高に入っていないため。期日ではなく実際の出金日。2026-12-10)
+      for (const p of d.payments) {
+        if (p.date > BASE && inWin(p.date) && p.walletableType === "bank_account") ev(p.date, -p.amount, cat, "登録済み", "登録済み(freeeで基準日より後に決済済み)", "当座普通", c);
       }
+      // 未決済の残り。支払は発生日が基準日より後でも、登録済み(借入返済の予定など)なら数える(2026-11-18、Python版は発生日で絞って12月の借入返済が漏れていた)
+      if (d.dueAmount > 0 && inWin(dd)) ev(dd, -d.dueAmount, cat, "登録済み", "登録済み(freeeの未決済の支払)", "当座普通", c);
     }
     const registered = (cls: PayClass, lo2: string, hi2: string) => {
       let s = 0;
@@ -546,8 +556,11 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
 
     // 給与
     const alreadyPaid = isM && !!st && BANK_OUT.some((t) => ym(t.date) === M && t.description.trim() === "ﾌﾘｺﾐ" && Math.abs(t.amount - st.transfer) <= st.transfer * 0.05);
-    rec[`payroll_${month}`] = { alreadyPaid, offsetBusinessDays: payOffset };
-    if (!alreadyPaid) {
+    // 給与の取引が登録済み(基準日より後に決済、または未決済)なら、資金予測の「登録済み」に入っているため明細から置き直さない(2026-12-10)
+    const registeredPayroll = E.filter((e) => e.pclass === "人件費" && ym(e.date) === month && e.date <= addDays(payDate, 3) && Number(e.date.slice(8, 10)) >= 15).reduce((s2, e) => s2 - e.amount, 0);
+    const payrollRegistered = !!st && registeredPayroll >= st.transfer * 0.5;
+    rec[`payroll_${month}`] = { alreadyPaid, registered: registeredPayroll, payrollRegistered, offsetBusinessDays: payOffset };
+    if (!alreadyPaid && !payrollRegistered) {
       let bankDay = businessDaysBefore(previousBusinessDay(payDate), payOffset);
       if (bankDay < lo) bankDay = nextBusinessDay(lo);
       const fallback = st ?? PAY[addMonths(month, -1)] ?? null;

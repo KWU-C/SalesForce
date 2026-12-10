@@ -197,11 +197,35 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
     const rateSrc = useOwn ? `${monthJa(bm)}の賞与明細の控除` : refMonth ? `${monthJa(refMonth)}の確定した賞与明細の控除率` : "控除率の元になる賞与明細が無い";
 
     // 振込(手取り)
+    // freeeに登録済みの賞与の取引(基準日より後に決済、または未決済)は資金予測の「登録済み」に入る。支払予定では置き直さない(2026-12-10)
+    const regBonus = inp.expenseDeals.filter((d) => ym(d.issueDate) === bm && d.details.some((x) => /賞与/.test(x.accountName) && !/引当/.test(x.accountName)));
+    const regAfter = regBonus.flatMap((d) => d.payments.filter((p) => p.date > base && p.walletableType === "bank_account").map((p) => ({ date: p.date, amount: p.amount })));
+    const regDue = regBonus.filter((d) => d.dueAmount > 0);
+    const regAmount = regAfter.reduce((s2, p) => s2 + p.amount, 0) + regDue.reduce((s2, d) => s2 + d.dueAmount, 0);
     const paidTxn = net === null ? null : bankOut.find((t) => ym(t.date) === bm && t.date <= base && Math.abs(t.amount - net) <= net * (useOwn ? 0.02 : 0.15));
     let bankDay = businessDaysBefore(previousBusinessDay(payDate), bonusOffset);
     if (bankDay <= base && !paidTxn && ym(bankDay) === M) bankDay = nextBusinessDay(addDays(base, 1));
     const season = bm.endsWith("-12") ? "冬季" : "夏季";
-    items.push(
+    if (!paidTxn && regAmount > 0) {
+      const date = regAfter.map((p) => p.date).sort()[0] ?? regDue.map((d) => d.dueDate ?? payDate).sort()[0];
+      items.push(
+        note({
+          id: `bonusNet-${bm}`,
+          kind: "賞与",
+          category: "出金:賞与",
+          label: `${bm.endsWith("-12") ? "冬季" : "夏季"}賞与 振込（手取り）`,
+          targetPeriod: `${monthJa(bm)}賞与（支給日 ${payDate}）`,
+          payDate: date,
+          dueDate: payDate,
+          amount: regAmount,
+          amountStatus: "登録済み",
+          dateStatus: regAfter.length > 0 ? "実績" : "登録済み",
+          source: `freeeに登録済みの賞与の取引（${regBonus.length}件${regAfter.length > 0 ? "、基準日より後に決済済み" : "、未決済"}）`,
+          basis: `${net === null ? "" : `賞与明細の手取り${yen(net)}と照合。`}資金予測には登録済みの取引として${regAfter.length > 0 ? "決済日" : "期日"}に計上（支払予定では置き直さない）`,
+          registeredInForecast: true,
+        })
+      );
+    } else items.push(
       note({
         id: `bonusNet-${bm}`,
         kind: "賞与",

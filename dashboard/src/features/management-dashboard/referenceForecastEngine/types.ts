@@ -37,8 +37,15 @@ export interface RfSfCost {
 export interface RfInputs {
   /** 計算した日時(ISO、日本時間) */
   computedAt: string;
-  /** 銀行明細の最終日(連携口座の明細がある最後の日)。予測の基準日 */
+  /**
+   * 予測の基準日(2026-12-10): 未処理の銀行明細が無いことを確認できる最後の日(最も古い未処理の明細の前日。無ければ銀行明細の最終同期日)。
+   * 起点残高(登録済みの試算表)と揃え、この翌日から入出金を予測する。名前は過去の記録との互換のため
+   */
   bankSyncedThrough: string;
+  /** 銀行明細の最終同期日(連携口座の明細がある最後の日)。予測の基準日とは別に表示する */
+  bankStatementsThrough?: string;
+  /** 未処理の銀行明細(最も古い日・件数)。無ければ null */
+  unprocessedBank?: { firstDate: string; count: number } | null;
   /** 口座ごとのfreeeの最終更新日の範囲(表示用) */
   walletableUpdateRange: { min: string | null; max: string | null };
   /** 基準日の口座残高(freeeの試算表、現金・預金の科目) */

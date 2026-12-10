@@ -4,7 +4,7 @@ import { isDevDeployment } from "@/config/deployEnvironment";
 import { isManagementDashboardAuthorized } from "@/config/managementDashboardAccess";
 import { isReferenceForecastEnabled } from "@/features/management-dashboard/referenceForecast";
 import { buildReferenceForecastRecord } from "@/features/management-dashboard/referenceForecastEngine/buildRecord";
-import { collectReferenceForecastInputs } from "@/features/management-dashboard/referenceForecastEngine/collectInputs";
+import { collectReferenceForecastInputs, ReferenceForecastInputError } from "@/features/management-dashboard/referenceForecastEngine/collectInputs";
 import { addReferenceForecast, getLatestReferenceForecast } from "@/repositories/referenceForecastRepository";
 import { verifyIapJwt } from "@/services/iap/verifyIapJwt";
 
@@ -42,6 +42,10 @@ export async function POST(request: NextRequest) {
     await addReferenceForecast(record);
     return NextResponse.json({ id: record.id, baseDate: record.baseDate, warnings });
   } catch (e) {
+    // 基準日を決められない(未処理の銀行明細が古くから残る)など、入力の問題。記録は保存せず、前の記録を使う(2026-12-10)
+    if (e instanceof ReferenceForecastInputError) {
+      return NextResponse.json({ error: "input", message: e.message }, { status: 409 });
+    }
     // freee・Salesforceの応答本文は実データを含み得るため、種類と短い説明だけを返す
     const name = e instanceof Error ? e.name : "Error";
     const message = e instanceof Error ? e.message.slice(0, 200) : "unknown";

@@ -101,8 +101,13 @@ export interface ReferenceForecastRecord {
   methodVersion?: { engine: string; cashFlowActuals: string };
   /** 計算した実行環境のリビジョン(Cloud RunのK_REVISION、2026-11-19)。codeCommitはGitのコミット */
   codeRevision?: string;
-  /** 銀行明細の最終日(連携口座の明細がある最後の日)。予測の基準日 */
+  /**
+   * 銀行明細の最終同期日。2026-12-10 より前の記録は予測の基準日と同じ。以後は予測の基準日(baseDate:
+   * 未処理の銀行明細が無いことを確認できる最後の日)と別
+   */
   bankSyncedThrough?: string;
+  /** 未処理の銀行明細(基準日を決めたとき。最も古い日・件数)。無ければ null(2026-12-10) */
+  unprocessedBank?: { firstDate: string; count: number } | null;
   /** freeeの口座の最終更新日の範囲(銀行口座) */
   walletableUpdateRange?: { min: string | null; max: string | null };
   /** 準備額・支払見込額を計算した日時 */

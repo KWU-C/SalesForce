@@ -15,7 +15,7 @@ import {
   listRfWalletTxns,
 } from "@/services/freee/freeeReferenceForecastClient";
 import type { ForecastClientDeps } from "@/services/freee/freeeForecastClient";
-import { addMonths, fiscalYearOf, lastDayOfMonth, ym } from "./calendar";
+import { addDays, addMonths, fiscalYearOf, lastDayOfMonth, ym } from "./calendar";
 import { bonusActual } from "./buildRecord";
 import { bonusPlan } from "./reserve";
 import type { RfInputs, RfKnownPayment, RfSfCost, RfSfProcess } from "./types";
@@ -48,6 +48,27 @@ export class ReferenceForecastInputError extends Error {
   }
 }
 
+/**
+ * 予測の基準日(2026-12-10、ユーザー指示): 未処理の銀行明細が無いことを確認できる最後の日(最も古い未処理の明細の前日)。
+ * 未処理が無ければ銀行明細の最終同期日。起点残高(登録済みの試算表)に入らない入出金を「基準日以前だから済んだ」として
+ * 予測からも落とさないため。未処理の明細を起点に自動で足すことはしない。基準日が最終同期日の前月より前になるときは
+ * 決められないとして止める(新しい記録は保存せず、前の記録を使う)
+ */
+export function determineForecastBase(walletTxns: { walletableType: string; date: string; status: number }[], today: string) {
+  const bankDates = walletTxns.filter((t) => t.walletableType === "bank_account" && t.date <= today).map((t) => t.date);
+  if (bankDates.length === 0) throw new ReferenceForecastInputError("銀行明細がありません");
+  const statementsThrough = bankDates.sort().at(-1) as string;
+  const unprocessed = walletTxns.filter((t) => t.walletableType === "bank_account" && t.status === 1 && t.date <= statementsThrough);
+  const firstUnprocessed = unprocessed.map((t) => t.date).sort()[0] ?? null;
+  const base = firstUnprocessed ? addDays(firstUnprocessed, -1) : statementsThrough;
+  if (base < `${addMonths(ym(statementsThrough), -1)}-01`) {
+    throw new ReferenceForecastInputError(
+      `未処理の銀行明細が${firstUnprocessed}から残っている（${unprocessed.length}件）ため、予測の基準日を決められません。新しい記録は保存せず、前の記録を使います。freeeで明細を処理してから再計算してください`
+    );
+  }
+  return { base, statementsThrough, firstUnprocessed, unprocessedCount: unprocessed.length };
+}
+
 export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Promise<RfInputs> {
   const { iso: computedAt, date: today } = jstNow((deps.now ?? (() => new Date()))());
   const companyId = await (deps.getCompanyId ?? getFreeeCompanyId)();
@@ -62,9 +83,7 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
   const txnFrom = `${addMonths(todayMonth, -13)}-01`;
   const txnTo = lastDayOfMonth(addMonths(todayMonth, 1));
   const walletTxns = await listRfWalletTxns(companyId, txnFrom, txnTo, f);
-  const bankDates = walletTxns.filter((t) => t.walletableType === "bank_account" && t.date <= today).map((t) => t.date);
-  if (bankDates.length === 0) throw new ReferenceForecastInputError("銀行明細がありません");
-  const base = bankDates.sort().at(-1) as string;
+  const { base, statementsThrough, firstUnprocessed, unprocessedCount } = determineForecastBase(walletTxns, today);
   const M = ym(base);
   const N = addMonths(M, 1);
   const H = [addMonths(M, -3), addMonths(M, -2), addMonths(M, -1)];
@@ -201,6 +220,8 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
   return {
     computedAt,
     bankSyncedThrough: base,
+    bankStatementsThrough: statementsThrough,
+    unprocessedBank: firstUnprocessed ? { firstDate: firstUnprocessed, count: unprocessedCount } : null,
     walletableUpdateRange: { min: bankUpdates[0] ?? null, max: bankUpdates.at(-1) ?? null },
     baseBalances,
     partners,

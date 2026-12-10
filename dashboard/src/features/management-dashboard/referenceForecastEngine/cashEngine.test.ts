@@ -237,4 +237,31 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     // 登録済みの取引(期日なし)は登録済みの出金としては置かれない(支払予定の1回だけ)
     expect(o.dailyStandard.filter((e) => e.amount === -1_990_000)).toEqual([]);
   });
+
+  it("基準日より後に決済済みの取引は、期日ではなく決済日に置く(起点残高に入っていないため落とさない)", () => {
+    const inp = inputs();
+    inp.expenseDeals.push(deal({ type: "expense", amount: 500_000, issueDate: "2026-11-10", dueDate: "2026-11-30", payments: [{ date: "2026-11-20", amount: 500_000, walletableType: "bank_account", walletableId: CHECKING }], details: [{ accountName: "通信費", amount: 500_000, description: "" }] }));
+    inp.incomeDeals.push(deal({ type: "income", amount: 800_000, issueDate: "2026-10-31", dueDate: "2026-11-30", payments: [{ date: "2026-11-18", amount: 800_000, walletableType: "bank_account", walletableId: CHECKING }] }));
+    const o = computeCash(inp, []);
+    expect(o.dailyStandard.filter((e) => e.amount === -500_000).map((e) => [e.date, e.cat])).toEqual([["2026-11-20", "出金:一般経費"]]);
+    expect(o.dailyStandard.filter((e) => e.amount === 800_000).map((e) => e.date)).toEqual(["2026-11-18"]);
+  });
+
+  it("登録済みの賞与・給与の取引は、支払予定・給与明細の推計と重ねない(人件費として一般経費の推計からも引かない)", () => {
+    const inp = inputs();
+    inp.bonus = { "2026-12": { count: 10, fixed: 10, gross: 2_000_000, deductions: 510_000, net: 1_490_000, payDate: "2026-12-10", incomeTax: 200_000, socialEmployee: 300_000, employmentInsurance: 10_000 } };
+    inp.expenseDeals.push(
+      deal({ type: "expense", amount: 1_490_000, dueAmount: 1_490_000, issueDate: "2026-12-07", dueDate: "2026-12-10", details: [{ accountName: "[製]賞与", amount: 2_000_000, description: "" }, { accountName: "預り金", amount: -510_000, description: "" }] }),
+      deal({ type: "expense", amount: 10_000_000, issueDate: "2026-11-19", dueDate: "2026-11-25", payments: [{ date: "2026-11-19", amount: 10_000_000, walletableType: "bank_account", walletableId: CHECKING }], details: [{ accountName: "[製]給料手当", amount: 10_000_000, description: "" }] })
+    );
+    const o = computeCash(inp, []);
+    const std = o.cases.find((c) => c.id === "standard")!;
+    expect(std.months[1].byCategory["出金:賞与"]).toBeUndefined();
+    expect(std.months[1].byCategory["出金:給与・賞与(登録済み)"]).toBe(-1_490_000);
+    expect(o.paymentSchedule.items.find((i) => i.id === "bonusNet-2026-12")).toMatchObject({ amountStatus: "登録済み", forecastNote: "登録済みの未決済の支払として予測に計上" });
+    expect(std.months[0].byCategory["出金:給与"]).toBeUndefined();
+    expect(std.months[0].byCategory["出金:給与・賞与(登録済み)"]).toBe(-10_000_000);
+    const adj = o.checks.adjustments as { byCase: Record<string, Record<string, unknown>> };
+    expect(adj.byCase.standard["mid_2026-12"]).toMatchObject({ registered: 0 });
+  });
 });

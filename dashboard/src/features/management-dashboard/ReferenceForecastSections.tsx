@@ -70,7 +70,10 @@ function RecordCaption({ record }: { record: ReferenceForecastRecord }) {
   return (
     <div className="flex flex-col gap-1 text-sm text-[var(--text-secondary)]">
       <ul className="flex flex-col gap-0.5">
-        <li>{`銀行明細の最終同期日：${t.bankSyncedThrough}（予測の基準日）`}</li>
+        <li>{`予測の基準日：${record.baseDate}（起点残高の日。翌日から入出金を予測）`}</li>
+        <li>{`銀行明細の最終同期日：${t.bankSyncedThrough}${
+          record.unprocessedBank ? `（未処理の銀行明細 ${record.unprocessedBank.count}件、最も古いもの ${record.unprocessedBank.firstDate}。その前日を基準日とした）` : ""
+        }`}</li>
         <li>{`予測の計算日時：${formatIsoMinute(t.cashComputedAt)}（${t.mode}、記録 ${record.derivedFrom ?? record.id}）`}</li>
         <li>{`準備額（推計）の計算日時：${t.reserveComputedAt ? formatIsoMinute(t.reserveComputedAt) : "—"}`}</li>
       </ul>
@@ -347,6 +350,9 @@ export function ReferencePlSection({ record }: { record: ReferenceForecastRecord
       <ul className="flex flex-col gap-0.5 text-sm text-[var(--text-secondary)]">
         <li>{`損益の参考試算の計算日時：${t.computedAt}（記録 ${t.recordId}、freeeの基準日 ${t.baseDate}）`}</li>
         <li>資金の参考予測の再計算では更新されません（損益は再計算せず、上の記録の値を表示しています）。</li>
+        {t.carried && (
+          <li className="text-[var(--status-serious)]">古い参考試算です。計算後の実績を反映していないため、最新の損益予測ではありません（経営サマリーの予測にも使いません）。</li>
+        )}
       </ul>
       <p className="text-sm text-[var(--text-secondary)]">単位：円。▲はマイナス。</p>
       <div className="overflow-x-auto">

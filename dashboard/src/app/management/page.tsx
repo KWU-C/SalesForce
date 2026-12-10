@@ -32,6 +32,10 @@ import { FundSummaryDetailSection, FundSummarySection, PaymentReserveSection, Pa
 import { actualTargets, buildActualRow, buildForecastState } from "@/features/management-dashboard/fundSummary";
 import { ManagementTabs } from "@/features/management-dashboard/ManagementTabs";
 import { PerformanceSummaryTable, periodLabel } from "@/features/management-dashboard/OverviewSections";
+import { ManagementSummaryRecordsTable } from "@/features/management-dashboard/ManagementSummaryRecordsTable";
+import { buildSummaryRows } from "@/features/management-dashboard/managementSummaryRecords";
+import type { ManagementSummaryRecord, PlForecastStatus } from "@/features/management-dashboard/managementSummaryRecords";
+import { listManagementSummaryRecords } from "@/repositories/managementSummaryRecordRepository";
 import type { PerformanceTableHeads } from "@/features/management-dashboard/PerformanceTable";
 import {
   excludedMonthReason,
@@ -70,6 +74,7 @@ import {
   ReferenceCashForecastSection,
   ReferenceForecastEmptySection,
   ReferencePlSection,
+  plTimes,
 } from "@/features/management-dashboard/ReferenceForecastSections";
 import type { ReferenceForecastRecord } from "@/features/management-dashboard/referenceForecast";
 import { getLatestReferenceForecast } from "@/repositories/referenceForecastRepository";
@@ -152,6 +157,8 @@ export default async function ManagementPage() {
   // 経理確認の対象月(概要上段の累計の最終月の指定)。読めなければ暫定の仕掛品振替判定で出す
   let accountingConfirmation: AccountingConfirmation | null = null;
   let referenceForecast: ReferenceForecastRecord | null = null;
+  let summaryRecords: ManagementSummaryRecord[] = [];
+  let summaryRecordsError = false;
   let accountingConfirmationError = false;
   let cashFlowByMonth: (MonthlyCashFlow | null)[] = [];
   let cashFlowError = false;
@@ -291,6 +298,13 @@ export default async function ManagementPage() {
       } catch {
         console.error("[management page] 前々期の月次業績の読み込みに失敗しました");
         twoTermsAgoPerformanceError = true;
+      }
+      // 経営サマリーの実績の記録(2026-12-10)。読むだけ
+      try {
+        summaryRecords = await listManagementSummaryRecords();
+      } catch {
+        console.error("[management page] 経営サマリーの記録の読み込みに失敗しました");
+        summaryRecordsError = true;
       }
       // 資金・損益の参考予測(本番・devとも、それぞれのデータベースの記録。2026-11-19)。読めなくても他の表示は止めない
       try {
@@ -463,6 +477,34 @@ export default async function ManagementPage() {
           targetMonth(previousMonthTarget.term, m)
         )
   ).map((t) => ({ ...t, reason: excludedMonthReason(t, lookupPerformance) }));
+  // 経営サマリーの記録の行(2026-12-10)。予測行は損益予測。画面の再計算では損益予測を作らないため、
+  // 引き継いだ古い参考試算を最新予測として出さない
+  const plForecastStatus: PlForecastStatus = {
+    available: false,
+    reason:
+      referenceForecast && referenceForecast.pl.scenarios.length > 0
+        ? `損益予測は未計算です。最後の損益の参考試算は${plTimes(referenceForecast).computedAt}計算（freeeの基準日 ${plTimes(referenceForecast).baseDate}）で、その後の実績を反映していないため最新の予測として使いません`
+        : "損益予測は未計算です（損益予測を計算する仕組みがまだありません）",
+  };
+  const liveByMonth: Record<string, { revenue: number; ordinaryProfit: number; operatingProfit: number } | null> = {};
+  if (adjustedThrough) {
+    for (const m of FISCAL_MONTH_ORDER.slice(0, FISCAL_MONTH_ORDER.indexOf(adjustedThrough.month) + 1)) {
+      const t = targetMonth(adjustedThrough.term, m);
+      const c = summarizePerformanceColumn(t, lookupPerformance, { requireMonthEnd: true });
+      const a = c.amounts;
+      liveByMonth[t.key] =
+        a.revenue.current === null || a.ordinaryProfit.current === null || a.operatingProfit.current === null
+          ? null
+          : { revenue: a.revenue.current, ordinaryProfit: a.ordinaryProfit.current, operatingProfit: a.operatingProfit.current };
+    }
+  }
+  const summaryRows = buildSummaryRows({
+    records: summaryRecords,
+    confirmedThrough: adjustedThrough?.key ?? null,
+    liveByMonth,
+    currentMonth: targetMonth(currentTerm, currentMonth).key,
+    plForecast: plForecastStatus,
+  });
   const progressPerformance = summarizePerformanceColumn(targetMonth(currentTerm, currentMonth), lookupPerformance, {
     requireMonthEnd: false,
   });
@@ -544,6 +586,10 @@ export default async function ManagementPage() {
       {/* 経営サマリー: 帯は1本。累計と帳簿上の進捗は資金サマリーと同じく1つの表にまとめる(2026-11-18、ユーザー指定) */}
       <div className="flex flex-col gap-3">
         <SectionBanner>経営サマリー</SectionBanner>
+        {/* 経理報告に対応する記録の表(2026-12-10、ユーザー指定)。下はfreeeの現在値(参考) */}
+        {summaryRecordsError && <OverviewNotice>経営サマリーの記録を読み込めませんでした。</OverviewNotice>}
+        <ManagementSummaryRecordsTable rows={summaryRows} termLabel={`${currentTerm}期`} />
+        <p className="mt-2 text-sm font-semibold text-[var(--text-secondary)]">参考：freeeの現在値（記録ではありません）</p>
         <PerformanceSummaryTable
           adjusted={{
             column: adjustedPerformance,

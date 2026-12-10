@@ -14,6 +14,7 @@ import {
 } from "./calendar";
 import type { SfReceiptEvent } from "./salesMatching";
 import type { RfDeal, RfInputs, RfPayrollMonth, RfWalletTxn } from "./types";
+import { computePaymentSchedule, type PaymentScheduleResult } from "./paymentSchedule";
 import { computeUnregisteredGaichu } from "./unregisteredGaichu";
 
 /**
@@ -23,7 +24,7 @@ import { computeUnregisteredGaichu } from "./unregisteredGaichu";
  * - 定例の出金: 直近3か月の銀行明細で、同じ摘要(摘要が番号だけのものは金額)が3か月中2か月以上ある出金の平均(慎重は最大)
  * - 月末一括振込: 直近3か月の月末(最終3営業日)の最大の振込。外注の支払と一般経費に分け、同じ分類の登録済み支払だけを差し引く
  * - 給与: 給与明細の振込額(経費精算を含む)＋振込と明細の差。振込日は過去の「支給日の何営業日前か」から推定
- * - 賞与: 当年の賞与明細が確定していればその額、無ければ前年の同じ月の支給実績(慎重は＋10%)
+ * - 賞与・納税: paymentSchedule.ts の支払予定(賞与の振込・源泉所得税・社会保険料、消費税・法人税等・労働保険)を期間内なら置く(2026-12-10)
  * - 仮定: 請求日＝入金予定日のSalesforce追加分は翌月末、電子債権の取引先は約2か月後に現金化、慎重は遅延実績のある取引先の入金が遅れる
  * 出来事一覧1つから日別残高・根拠別・分類別を作り、内訳の合計＝残高の増減を検算する。
  */
@@ -97,6 +98,8 @@ export interface CashEngineOutput {
   dec31Receipts: { sfAdded: number; sfAddedStandardKinds: number; freeeUnsettled: number };
   checks: Record<string, unknown>;
   notes: { basis: string[]; estimates: string[]; limits: string[] };
+  /** 人件費・納税の支払予定(2026-12-10) */
+  paymentSchedule: PaymentScheduleResult;
   /** 日別の出来事(標準ケース)。記録には入れず、確認用 */
   dailyStandard: { date: string; amount: number; cat: string; group: string; basis: string; acct: Acct }[];
 }
@@ -210,6 +213,9 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
     return st && t ? { month: prevYearN, bank: t.amount, statement: st.transfer, gap: t.amount - st.transfer } : null;
   })();
   const recentExpense = mean(H.map((h) => PAY[h]?.expense ?? 0).filter((v) => v > 0));
+
+  // ---------- 人件費・納税の支払予定 ----------
+  const schedule = computePaymentSchedule(inp, { base: BASE, windowEnd: WIN[N][1], payrollOffset: payOffset, bankOut: BANK_OUT });
 
   // ---------- 前月末期日の繰越(休日で翌月初に払ったもの) ----------
   const carryoverDay = (date: string, walletableId: number, month: string) => {
@@ -542,27 +548,15 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
       }
     }
 
-    // 賞与
-    const hist = inp.bonusHistory[addMonths(month, -12)];
-    const bonusSt = inp.bonus[month] ?? null;
-    if (hist && hist.net > 0) {
-      const paid = BANK_OUT.some((t) => ym(t.date) === month && t.date <= BASE && Math.abs(t.amount - hist.net) <= hist.net * 0.15);
-      if (!paid) {
-        const fixed = !!bonusSt && bonusSt.fixed === bonusSt.count;
-        const up = !fixed && k === "慎重" ? 0.1 : 0;
-        const amount = fixed ? (bonusSt as NonNullable<typeof bonusSt>).net : hist.net * (1 + up);
-        let date = previousBusinessDay(dayInMonth(month, Number((bonusSt?.payDate || hist.payDate || `${month}-05`).slice(8, 10))));
-        if (date < lo) date = nextBusinessDay(lo);
-        ev(
-          date,
-          -amount,
-          "出金:賞与",
-          fixed ? "登録済み" : "推計・仮定",
-          fixed
-            ? `登録済み(賞与明細の振込額・確定${bonusSt?.count}件)`
-            : `仮定(前年${monthLabel(month)}の賞与振込額${up ? "＋10%" : ""}。${monthLabel(month)}の賞与明細は${bonusSt ? "未確定" : "未作成"})`
-        );
-      }
+    // 人件費・納税の支払予定(賞与の振込・源泉所得税・社会保険料、消費税・法人税等・労働保険。2026-12-10)。
+    // 登録済みの未決済の支払として既に入っているもの・支払済み・金額未確定のものは置かない
+    for (const it of schedule.items) {
+      if (it.amount === null || it.amount <= 0 || it.amountStatus === "支払済み" || it.registeredInForecast) continue;
+      const date = k === "慎重" ? (it.cautiousPayDate ?? it.payDate) : it.payDate;
+      if (date <= BASE || !inWin(date)) continue;
+      const amount = k === "慎重" ? (it.cautiousAmount ?? it.amount) : it.amount;
+      const group = it.amountStatus === "推計" ? "推計・仮定" : "登録済み";
+      ev(date, -amount, it.category, group, `${it.amountStatus === "推計" ? "推計" : it.amountStatus}(${it.label}・${it.targetPeriod}。${it.source}${k === "慎重" && amount !== it.amount ? "。慎重は＋10%" : ""})`);
     }
 
     // 定例の出金
@@ -573,7 +567,9 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
         const amount = k === "慎重" ? line.maxAmount : line.meanAmount;
         // 登録済みの支払と重ねない: 1件で同額に近い、または同じ分類の合計が同額に近い(借入返済の複数口など)
         const near = regNear(date);
-        const single = near.some((e) => Math.abs(-e.amount - amount) <= amount * 0.02);
+        // 外注の支払(取引先への振込)は定例の出金(口座振替など)と同じ支払にならない。金額が近くても重ねない判定に使わない(2026-12-10:
+        // 12月の社会保険料が、近い日の同額に近い外注の支払と重なると判定されて漏れていた)
+        const single = near.some((e) => e.pclass !== "外注" && Math.abs(-e.amount - amount) <= amount * 0.02);
         // 分類の合計で重ねないのは借入返済・税社保だけ(外注・一般経費は月末一括振込・10日前後の推計の側で差し引く)
         const byClass = new Map<string, number>();
         for (const e of near) if (e.pclass === "借入返済" || e.pclass === "税・社会保険") byClass.set(e.pclass, (byClass.get(e.pclass) ?? 0) + -e.amount);
@@ -730,7 +726,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
       `外注：${monthLabel(M)}末は登録済みのみ。Salesforceの${monthLabel(unregisteredGaichu.month)}仕入でfreee未登録の外注${unregisteredGaichu.status === "未取得" ? "は、Salesforceの原価を取得できず未取得（慎重ケースはこの支出を含めていない）" : `${man(unregisteredGaichu.amount ?? 0)}（${unregisteredGaichu.vendors}社・原価${unregisteredGaichu.lines}件。同じ仕入月で照合し、前後の月のfreee取引は同じ支払先・同額のものだけ同一の支払と推定して差し引く）は、支払予定日→支払先の支払条件→freeeの同じ支払先の支払実績→翌月末の順で推定した日に個別に置く。標準は支払予定日・支払条件から支払月を推定できたもの（${man(unregisteredGaichu.items.filter((x) => x.inStandard).reduce((s2, x) => s2 + x.unregistered, 0))}）、慎重はすべて${unregisteredGaichu.termsReadable ? "" : "（Salesforceの支払予定日・支払条件は読めないため、標準には置かない）"}`}。個別に置いた分は、同じ月の同じ支払枠（1〜16日、または月末の最終3営業日〜月末）の過去平均の推計から引く。${monthLabel(N)}末の外注は直近3か月の月末期日の外注の平均${man(gaichuMeMean)}−登録済み（慎重は${prevYearBulkTxn ? `前年${monthLabel(N)}の月末一括振込${man(prevYearBulkTxn.amount)}−一般経費の最大` : "最大"}）`,
 
       `10日前後の取引先への振込：直近3回の1〜16日の振込（前月末分の繰越を除く）の中央値${man(vendorMidMean)}−登録済み`,
-      "賞与：賞与明細が確定していればその額、無ければ前年の同じ月の支給実績（慎重は＋10%）",
+      "賞与：支払済み＞確定の賞与明細＞未確定の賞与明細＞最新の給与明細の基本給＋役員報酬×1か月（慎重は明細の無い推計を＋10%）。振込（手取り）・源泉所得税（翌月10日）・社会保険料（本人＋会社負担、翌月末）を別の日に置く",
+      "納税：消費税の中間納付（前期の年税額から算定、経理報告の額があればその額）・法人税等・労働保険は、予測期間内の分だけ日別予測に置く。期間外・金額未確定のものは「今後の主な支払予定」に出す",
       ...(sfMoved.length > 0
         ? [`仮定（確定情報ではない）：Salesforceの追加分のうち、請求日と入金予定日が同じ${sfMoved.length}件（${sfMoved.map((x) => man(x.amount)).join("、")}）は、請求の翌月末に入金と置く。移動先の月に同じ取引先の同額のfreee取引が無いことを確認（二重に数えない）`]
         : []),
@@ -744,7 +741,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
     ],
     limits: [
       "ケースの違いは、確認した条件を置き換えた比較であり、未把握の支出や入金の遅れを含む予測誤差の範囲ではない",
-      "定例の出金は過去3か月の銀行明細の型から置いたもので、その月だけの支払（労働保険・税の納付など）は含まない",
+      "定例の出金は過去3か月の銀行明細の型から置いたもので、その月だけの支払（税の納付など）は含まない。賞与・消費税・法人税等・労働保険は支払予定として別に置く（金額未確定のものは含まない）",
       "同じ取引先・同じ月に同額の案件が複数あるとき、どのfreee取引と対応するかは件数で割り当てている（判定の合計額は変わらない）",
       "日末残高は同じ日の入金と出金の順序に依存しない。同じ日に出金が先に起きた場合の最低は詳細の数値を参照",
       "PDF（経理報告・資金繰り表）の数値は計算に使っていない",
@@ -787,6 +784,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[]): CashEngi
       },
     },
     notes,
+    paymentSchedule: schedule,
     dailyStandard,
   };
 }

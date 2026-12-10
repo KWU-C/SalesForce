@@ -3,6 +3,7 @@ import { getSalesforceJwtConfig } from "@/config/salesforce";
 import { SalesforceClient, type SalesforceQueryClient } from "@/services/salesforce/salesforceClient";
 import {
   getRfBonusMonth,
+  getRfPreTaxIncome,
   getRfPayrollMonth,
   getRfTrialBs,
   listRfAccountItems,
@@ -17,7 +18,8 @@ import type { ForecastClientDeps } from "@/services/freee/freeeForecastClient";
 import { addMonths, fiscalYearOf, lastDayOfMonth, ym } from "./calendar";
 import { bonusActual } from "./buildRecord";
 import { bonusPlan } from "./reserve";
-import type { RfInputs, RfSfCost, RfSfProcess } from "./types";
+import type { RfInputs, RfKnownPayment, RfSfCost, RfSfProcess } from "./types";
+import { getReferenceForecastKnownPayments } from "@/repositories/referenceForecastRepository";
 
 /**
  * DEVの再計算の入力を freee・Salesforce から集める(2026-11-18)。読み取りのみ。
@@ -35,6 +37,8 @@ export interface CollectDeps {
   freee?: ForecastClientDeps;
   getCompanyId?: () => Promise<number | null>;
   salesforce?: SalesforceQueryClient;
+  /** 経理報告・通知書から把握した納付額(Firestoreの設定) */
+  getKnownPayments?: () => Promise<RfKnownPayment[]>;
 }
 
 export class ReferenceForecastInputError extends Error {
@@ -77,7 +81,13 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
   for (const m of payrollMonths) payroll[m] = await getRfPayrollMonth(companyId, m, f);
   const plan = bonusPlan(M);
   const bonus: RfInputs["bonus"] = {};
-  for (const m of [...new Set([M, N, plan.nextMonth])]) bonus[m] = await getRfBonusMonth(companyId, m, f);
+  // 賞与(7月・12月): 前月〜11か月後の支給月(支払予定)と、直近2回(控除率・会社負担・振込日の元)。2026-12-10
+  const bonusMonths = new Set([M, N, plan.nextMonth]);
+  for (let i = -12; i <= 11; i++) {
+    const m = addMonths(M, i);
+    if (m.endsWith("-07") || m.endsWith("-12")) bonusMonths.add(m);
+  }
+  for (const m of [...bonusMonths].sort()) bonus[m] = await getRfBonusMonth(companyId, m, f);
   const bonusHistory: RfInputs["bonusHistory"] = {};
   for (const m of [...new Set([plan.prevSameMonth, plan.lastMonth, addMonths(M, -12), addMonths(N, -12)])]) {
     const from = `${m}-01`;
@@ -110,6 +120,14 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
   const consumptionTaxPayableDeals = payableId ? await listRfDeals(companyId, { type: "expense", startIssueDate: since, accountItemId: payableId }, names, f) : [];
   const consumptionTaxPayableJournals = payableId ? await listRfManualJournals(companyId, { startIssueDate: since, accountItemId: payableId }, names, f) : [];
   const closingJournals = receivedId ? await listRfManualJournals(companyId, { startIssueDate: prevEnd, endIssueDate: prevEnd, accountItemId: receivedId }, names, f) : [];
+
+  // 法人税等(2026-12-10): 前期の税引前損益(中間申告の要否の目安)と未払法人税等の支払(前期の確定納付)
+  const corporatePayableId = idOf("未払法人税等");
+  const corporateTax: RfInputs["corporateTax"] = {
+    priorPreTaxIncome: await getRfPreTaxIncome(companyId, fy - 1, f).catch(() => null),
+    payableDeals: corporatePayableId ? await listRfDeals(companyId, { type: "expense", startIssueDate: since, accountItemId: corporatePayableId }, names, f) : [],
+  };
+  const knownPayments = await (deps.getKnownPayments ?? getReferenceForecastKnownPayments)().catch(() => []);
 
   // Salesforce
   const sf = deps.salesforce ?? new SalesforceClient(getSalesforceJwtConfig());
@@ -198,5 +216,7 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
     sfCosts,
     sfCostTermsReadable,
     reserve: { trialBsByMonth, provisionalTaxDeals, consumptionTaxPayableDeals, consumptionTaxPayableJournals, closingJournals },
+    corporateTax,
+    knownPayments,
   };
 }

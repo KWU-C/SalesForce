@@ -24,7 +24,7 @@ export function buildReferenceForecastRecord(
   const M = base.slice(0, 7);
   const { events, summary } = matchSales(inp.sfProcesses, inp.incomeDeals, inp.partners, base, `${addMonths(M, -1)}-01`, `${addMonths(M, -2)}-01`);
   const cash = computeCash(inp, events);
-  const reserves = computeReserves(inp);
+  const reserves = computeReserves(inp, cash.paymentSchedule);
   const { monthEndReserve, paymentReserve } = reserves;
   const warnings = [
     ...reserves.warnings,
@@ -60,7 +60,7 @@ export function buildReferenceForecastRecord(
         plCarriedFrom
           ? `損益の参考試算は再計算していない（記録 ${plCarriedFrom} の値を引き継いでいる）`
           : "損益の参考試算は未計算（画面の再計算では作らない。ローカルの手動計算が必要）",
-        "準備額・支払見込額は今回の計算方法（2026-11-17）のまま、freeeの最新の値で再計算している",
+        "準備額は今回の計算方法（2026-11-17）のまま、freeeの最新の値で再計算している。支払見込額は人件費・納税の支払予定（2026-12-10）から作る",
         ...warnings,
       ],
     },
@@ -74,6 +74,12 @@ export function buildReferenceForecastRecord(
     ...(plCarriedFrom ? { plCarriedFrom } : {}),
     monthEndReserve,
     paymentReserve,
+    paymentSchedule: {
+      items: cash.paymentSchedule.items.map(({ cautiousPayDate: _c, cautiousAmount: _a, registeredInForecast: _r, category: _g, ...rest }) => rest),
+      assumptions: cash.paymentSchedule.assumptions,
+      checks: cash.paymentSchedule.checks,
+      unknowns: cash.paymentSchedule.unknowns,
+    },
   };
   return { record, warnings };
 }

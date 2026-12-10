@@ -1,5 +1,6 @@
 import type { ReferenceMonthEndReserve, ReferenceMonthEndReserveMonth, ReferencePaymentReserve } from "../referenceForecast";
 import { addMonths, fiscalYearOf, lastDayOfMonth, monthsBetween } from "./calendar";
+import type { PaymentScheduleResult } from "./paymentSchedule";
 import type { RfInputs, RfTrialBsRow } from "./types";
 
 /**
@@ -31,7 +32,7 @@ interface TaxHistory {
   final: { date: string; amount: number; description: string }[];
 }
 
-function consumptionTaxHistory(inp: RfInputs): TaxHistory {
+export function consumptionTaxHistory(inp: RfInputs): TaxHistory {
   const r = inp.reserve;
   const interim = r.provisionalTaxDeals
     .flatMap((d) => d.details.filter((x) => x.accountName === "仮払税金" && x.description.includes("消費税")).map((x) => ({ date: d.issueDate, amount: x.amount })))
@@ -69,7 +70,7 @@ function bsValues(rows: RfTrialBsRow[] | undefined) {
   };
 }
 
-export function computeReserves(inp: RfInputs): { monthEndReserve: ReferenceMonthEndReserve; paymentReserve: ReferencePaymentReserve; warnings: string[] } {
+export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult): { monthEndReserve: ReferenceMonthEndReserve; paymentReserve: ReferencePaymentReserve; warnings: string[] } {
   const warnings: string[] = [];
   const M = inp.bankSyncedThrough.slice(0, 7);
   const actualMonths = [addMonths(M, -2), addMonths(M, -1)];
@@ -176,10 +177,36 @@ export function computeReserves(inp: RfInputs): { monthEndReserve: ReferenceMont
   items.push({ id: "bonusNet", label: `${season}賞与 振込（手取り）`, targetMonth: plan.nextMonth, amount: net, kind: bonusFixed ? "予定" : "推計", reflectedInForecastFrom: inHorizon ? plan.nextMonth : null, basis: src + (inHorizon ? "。資金予測にも同額を出金として計上" : "") });
   items.push({ id: "bonusDeductions", label: `${season}賞与の預り分（源泉所得税・社会保険料の本人負担）の納付`, targetMonth: addMonths(plan.nextMonth, 1), amount: ded, kind: "推計", reflectedInForecastFrom: null, basis: src + "。預り分は翌月に納付。会社負担の社会保険料は金額を算定できないため含めない" });
 
+  // 支払予定(2026-12-10)がある場合は、支払見込額をそこから作る: 予測の翌月末の次の月末までに払う、金額のある未払いのもの。
+  // 予測に含まれるもの(reflectedInForecastFrom)は将来支払控除後で差し引かない(二重に引かない)
+  const horizonEnd = lastDayOfMonth(addMonths(M, 2));
+  const scheduled = schedule
+    ? schedule.items.filter((i) => i.amount !== null && i.amount > 0 && i.amountStatus !== "支払済み" && i.payDate > inp.bankSyncedThrough && i.payDate <= horizonEnd)
+    : null;
+  const finalItems: ReferencePaymentReserve["items"] = scheduled
+    ? scheduled.map((i) => ({
+        id: i.id,
+        label: i.label,
+        targetMonth: i.payDate.slice(0, 7),
+        amount: i.amount as number,
+        kind: i.amountStatus === "推計" ? "推計" : "予定",
+        reflectedInForecastFrom: i.inForecastMonth,
+        basis: `${i.targetPeriod}。${i.source}。${i.basis}`,
+      }))
+    : items;
+  const later = schedule ? schedule.items.filter((i) => i.amountStatus !== "支払済み" && (i.amount === null || i.payDate > horizonEnd)) : [];
+  const notIncluded = schedule
+    ? [
+        ...later.map((i) => `${i.label}（${i.payDate}、${i.amount === null ? "金額未確定" : `${yen(i.amount)}・${i.amountStatus}`}）`),
+        "資金予測の期間より後の通常の入出金（給与・毎月の社会保険料・借入返済・外注費・売掛金の入金など）",
+        "当月末の参考残高は、翌月の通常の入出金（上表以外）を含まない",
+      ]
+    : null;
+
   const paymentReserve: ReferencePaymentReserve = {
     fetchedAt: inp.computedAt,
     accounting: { asOf: lastDayOfMonth(lastClosed), bonusProvision: acct.bonusProvision, consumptionTaxPayable: acct.payable, consumptionTaxReceived: acct.received, consumptionTaxPaid: acct.paid },
-    items,
+    items: finalItems,
     history: {
       consumptionTax: [...tax.interim.map((x) => ({ date: x.date, amount: x.amount, kind: "中間納付" })), ...tax.final.map((x) => ({ date: x.date, amount: x.amount, kind: "確定納付" }))],
       bonus: [
@@ -197,7 +224,7 @@ export function computeReserves(inp: RfInputs): { monthEndReserve: ReferenceMont
           : `照合：${prevEnd}の決算振替と一致しない（中間 ${yen(sumInterim)}/${yen(closing.interim)}・確定 ${yen(sumFinal)}/${yen(closing.final)}）。要確認`,
       ],
     },
-    notIncluded: [
+    notIncluded: notIncluded ?? [
       `${season}賞与の会社負担の社会保険料（金額を算定していない）`,
       `消費税の第2回・第3回の中間納付と${fyTerm}期の確定納付`,
       "法人税・住民税等の納付",

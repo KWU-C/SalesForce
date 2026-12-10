@@ -28,7 +28,7 @@ import {
 } from "@/features/management-dashboard/MonthlyPerformanceSection";
 import { CostStructureSection } from "@/features/management-dashboard/CostStructureSection";
 import { SectionBanner } from "@/features/management-dashboard/SectionBanner";
-import { FundSummaryDetailSection, FundSummarySection, PaymentReserveSection } from "@/features/management-dashboard/FundSummarySection";
+import { FundSummaryDetailSection, FundSummarySection, PaymentReserveSection, PaymentScheduleSection } from "@/features/management-dashboard/FundSummarySection";
 import { actualTargets, buildActualRow, buildForecastState } from "@/features/management-dashboard/fundSummary";
 import { ManagementTabs } from "@/features/management-dashboard/ManagementTabs";
 import { PerformanceSummaryTable, periodLabel } from "@/features/management-dashboard/OverviewSections";
@@ -611,6 +611,7 @@ export default async function ManagementPage() {
         <div className="flex flex-col gap-6">
           <FundSummaryDetailSection actualRows={fundActualRows} forecast={fundForecast} record={referenceForecast} />
           <ReferenceCashForecastSection record={referenceForecast} />
+          <PaymentScheduleSection record={referenceForecast} />
           <PaymentReserveSection record={referenceForecast} />
         </div>
       )}

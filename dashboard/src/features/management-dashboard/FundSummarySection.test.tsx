@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { FundSummaryDetailSection, FundSummarySection, PaymentReserveSection } from "./FundSummarySection";
+import { FundSummaryDetailSection, FundSummarySection, PaymentReserveSection, PaymentScheduleSection } from "./FundSummarySection";
 import { buildActualRow, buildForecastState } from "./fundSummary";
 import { targetMonth } from "./overviewComparison";
 import { fixtureRecord } from "./referenceForecast.fixture";
+import type { ReferenceScheduledPayment } from "./referenceForecast";
 
 afterEach(cleanup);
 
@@ -105,5 +106,57 @@ describe("資金サマリー（概要の主表）", () => {
     expect(screen.getByText("賞与の準備額 120円 ＝ 見込額 160円 × 3/4か月")).toBeTruthy();
     expect(screen.getByText("準備額控除後 730円 ＝ 預金総合計（差引） 890円 − 納税・賞与の準備額（推計） 160円")).toBeTruthy();
     expect(screen.getByText(/＋ 仮定の発生額 27円 × 1か月/)).toBeTruthy();
+  });
+});
+
+describe("人件費・納税の支払予定(2026-12-10)", () => {
+  const item = (p: Partial<ReferenceScheduledPayment>): ReferenceScheduledPayment => ({
+    id: "x",
+    kind: "消費税",
+    label: "項目",
+    targetPeriod: "期間",
+    payDate: "2026-12-20",
+    dueDate: null,
+    amount: 1000,
+    amountStatus: "推計",
+    dateStatus: "推計",
+    source: "出所",
+    basis: "根拠",
+    inForecastMonth: null,
+    forecastNote: "",
+    ...p,
+  });
+  it("予測期間内と今後の主な支払予定を分け、金額未確定は0円にせず、推計は暫定とする", () => {
+    const rec = fixtureRecord();
+    render(
+      <PaymentScheduleSection
+        record={{
+          ...rec,
+          paymentSchedule: {
+            items: [
+              item({ id: "a", label: "期間内の推計", inForecastMonth: rec.cash.cases[0].months[0].month, forecastNote: "予測に計上" }),
+              item({ id: "b", label: "期間外の確定", amountStatus: "確定", payDate: "2027-07-01", forecastNote: "予測期間外（今後の主な支払予定）" }),
+              item({ id: "c", label: "未確定の税", amount: null, amountStatus: "金額未確定", payDate: "2027-11-01" }),
+            ],
+            assumptions: ["前提1"],
+            checks: [],
+            unknowns: ["不明1"],
+          },
+        }}
+      />
+    );
+    const inTable = screen.getByRole("table", { name: "予測期間内の人件費・納税" });
+    const laterTable = screen.getByRole("table", { name: "今後の主な支払予定" });
+    expect(within(inTable).getByText("期間内の推計")).toBeTruthy();
+    expect(within(inTable).getByText("推計（暫定）")).toBeTruthy();
+    expect(within(laterTable).getByText("期間外の確定")).toBeTruthy();
+    expect(within(laterTable).getByText("確定")).toBeTruthy();
+    expect(within(laterTable).getByText("金額未確定")).toBeTruthy();
+    expect(within(laterTable).getByText("金額未確定（暫定）")).toBeTruthy();
+    expect(within(laterTable).queryByText("0")).toBeNull();
+  });
+  it("支払予定の無い古い記録はその旨を出す", () => {
+    render(<PaymentScheduleSection record={fixtureRecord()} />);
+    expect(screen.getByText(/人件費・納税の支払予定がありません/)).toBeTruthy();
   });
 });

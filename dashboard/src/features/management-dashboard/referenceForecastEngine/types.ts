@@ -62,6 +62,27 @@ export interface RfInputs {
   /** 原価の支払予定日・支払先の支払条件をSalesforceから読めたか */
   sfCostTermsReadable?: boolean;
   reserve: RfReserveInputs;
+  /** 法人税等の納付の確認に使う入力(2026-12-10)。無ければ法人税等は「金額未確定」 */
+  corporateTax?: RfCorporateTaxInputs;
+  /** 経理報告・通知書などで把握した納付額(DEVのFirestoreの設定。Gitには置かない)。無ければ推計だけ */
+  knownPayments?: RfKnownPayment[];
+}
+
+export interface RfCorporateTaxInputs {
+  /** 前期の税引前当期純損益(freeeの損益計算書)。取得できなければ null */
+  priorPreTaxIncome: number | null;
+  /** 未払法人税等の取引(前期の期首以降) */
+  payableDeals: RfDeal[];
+}
+
+/** 経理報告・通知書から把握した納付額(id は支払予定の id と同じ。例: consumptionTaxInterim-2027-01) */
+export interface RfKnownPayment {
+  id: string;
+  amount: number;
+  /** 出所(例: 経理報告 2026-12-09) */
+  source: string;
+  /** 税務署等の通知書と照合済みか */
+  noticeChecked: boolean;
 }
 
 /** 準備額・支払見込額の計算に使う入力 */

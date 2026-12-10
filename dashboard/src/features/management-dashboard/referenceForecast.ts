@@ -86,6 +86,8 @@ export interface ReferenceForecastRecord {
   cashComputedAt?: string;
   /** 納税・賞与の支払準備(参考)。freeeの実績・予定からの集計(scripts/reference-forecast/payment_reserve.py) */
   paymentReserve?: ReferencePaymentReserve;
+  /** 人件費・納税の支払予定(2026-12-10)。予測期間内は日別予測に計上し、期間外は「今後の主な支払予定」に出す */
+  paymentSchedule?: ReferencePaymentSchedule;
   /** 資金サマリーの控除額(短期借入)・納税・賞与の準備額。月末ごと(scripts/reference-forecast/month_end_reserve.py、2026-11-17) */
   monthEndReserve?: ReferenceMonthEndReserve;
   /** 計算の方法(2026-11-18)。devRecompute=DEVの画面の再計算、prodRecompute=本番の画面の再計算(2026-11-19)。無ければローカルの手動計算 */
@@ -143,6 +145,43 @@ export interface ReferenceMonthEndReserve {
   deductionCheck: string[];
 }
 
+/**
+ * 人件費・納税の支払予定(1件、2026-12-10)。支払時期の見込み(dateStatus)と金額の確度(amountStatus)を分けて持つ。
+ * 金額を計算できないものは amount=null・amountStatus="金額未確定"(0円にしない)。
+ * 支払済み・確定以外は「暫定」: 月が替わっても確定扱いにせず、翌月以降に実績(freee)と照合する
+ */
+export interface ReferenceScheduledPayment {
+  id: string;
+  kind: "賞与" | "源泉所得税" | "社会保険料" | "消費税" | "法人税等" | "労働保険";
+  label: string;
+  /** 対象期間(例: 2026年12月賞与、50期 中間 第1回) */
+  targetPeriod: string;
+  /** 予測上の出金日(銀行の出金日の見込み) */
+  payDate: string;
+  /** 法定の納期限・支給日など(無ければ null) */
+  dueDate: string | null;
+  amount: number | null;
+  amountStatus: "支払済み" | "登録済み" | "確定" | "推計" | "金額未確定";
+  dateStatus: "実績" | "登録済み" | "推計";
+  /** 金額の出所(明細・登録済みの取引・通知・経理報告・過去の申告と納付からの推計) */
+  source: string;
+  basis: string;
+  /** 標準ケースの日別予測に出金として含めた月(YYYY-MM)。含めていなければ null */
+  inForecastMonth: string | null;
+  /** 予測への反映の説明(予測に計上・登録済みの支払として計上・予測期間外・支払済み・金額未確定) */
+  forecastNote: string;
+}
+
+export interface ReferencePaymentSchedule {
+  items: ReferenceScheduledPayment[];
+  /** 推計の前提(賞与の「1か月分」の定義など) */
+  assumptions: string[];
+  /** 確認結果(前回賞与と給与の比、会社負担の推計と登録済みの比較など) */
+  checks: string[];
+  /** 分からないこと・未確認のこと */
+  unknowns: string[];
+}
+
 /** 将来の支払見込(1件)。会計上の引当金残高・管理上の準備額ではない */
 export interface ReferencePaymentReserveItem {
   id: string;
@@ -193,10 +232,10 @@ export function isReferenceForecastEnabled(databaseId: string = resolveFirestore
 const REFERENCE_FORECAST_DEV_DATABASE_ID = "dashboard-dev";
 
 /**
- * 参考予測の計算方法の版(2026-11-19)。資金予測・入金照合・準備額・支払見込額の計算方法を変えたら上げる。
+ * 参考予測の計算方法の版(2026-11-19、2026-12-10 人件費・納税の支払予定を追加)。資金予測・入金照合・準備額・支払見込額の計算方法を変えたら上げる。
  * 来月の予実照合で、どの方法で計算した記録かを確かめるために記録に保存する
  */
-export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-11-18";
+export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-12-10";
 
 /** 保存前の検査。形が崩れた記録・金額でない値・取引先名らしき項目を持つ記録は保存しない */
 export function validateReferenceForecastRecord(value: unknown): string[] {

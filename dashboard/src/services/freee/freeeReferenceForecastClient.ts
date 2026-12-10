@@ -283,6 +283,12 @@ export interface RfPayrollMonth {
   calculatedAt: string;
   workedZero: number;
   payDate: string;
+  /** 賞与の「1か月分」の基準(基本給＋役員報酬の合計。通勤手当・残業代・経費精算は含めない)。2026-12-10 */
+  bonusBase?: number;
+  /** 社会保険料の本人負担(健康・介護・厚生年金・子ども・子育て支援金)の合計 */
+  socialEmployee?: number;
+  /** 社会保険料の会社負担の合計(明細の total_deduction_employer_share) */
+  employerShare?: number;
 }
 
 /** 賞与明細の月合計 */
@@ -293,6 +299,10 @@ export interface RfBonusMonth {
   deductions: number;
   net: number;
   payDate: string;
+  /** 控除の内訳(2026-12-10): 源泉所得税・社会保険料の本人負担・雇用保険料。会社負担は賞与明細に無い */
+  incomeTax?: number;
+  socialEmployee?: number;
+  employmentInsurance?: number;
 }
 
 async function hrStatements(
@@ -322,6 +332,19 @@ async function hrStatements(
 
 const num = (v: unknown) => Math.trunc(Number(v ?? 0) || 0);
 
+/** 社会保険料(口座振替で毎月末に納付するもの)の控除名。雇用保険料は労働保険の年度更新で納付するため含めない */
+const SOCIAL_DEDUCTIONS = ["健康保険料", "介護保険料", "厚生年金保険料", "子ども・子育て支援金"];
+
+function deductionSum(rows: Record<string, unknown>[], pick: (name: string) => boolean): number {
+  let s = 0;
+  for (const r of rows) {
+    const ds = Array.isArray(r.deductions) ? (r.deductions as { name?: unknown; amount?: unknown }[]) : [];
+    for (const d of ds) if (pick(String(d.name ?? ""))) s += num(d.amount);
+  }
+  return s;
+}
+const isSocial = (name: string) => SOCIAL_DEDUCTIONS.includes(name);
+
 function mostCommon(values: string[]): string {
   const counts = new Map<string, number>();
   for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
@@ -339,6 +362,9 @@ export async function getRfPayrollMonth(companyId: number, ym: string, deps: For
     calculatedAt: rows.map((r) => String(r.calculated_at ?? "").slice(0, 10)).sort().at(-1) ?? "",
     workedZero: rows.filter((r) => Number(r.total_worked_days_count ?? 0) === 0).length,
     payDate: mostCommon(rows.map((r) => String(r.pay_date ?? ""))),
+    bonusBase: rows.reduce((s, r) => s + num(r.basic_pay_amount) + num(r.board_member_remuneration_amount), 0),
+    socialEmployee: deductionSum(rows, isSocial),
+    employerShare: rows.reduce((s, r) => s + num(r.total_deduction_employer_share), 0),
   };
 }
 
@@ -352,5 +378,20 @@ export async function getRfBonusMonth(companyId: number, ym: string, deps: Forec
     deductions: rows.reduce((s, r) => s + num(r.total_deduction_amount), 0),
     net: rows.reduce((s, r) => s + num(r.net_payment_amount), 0),
     payDate: mostCommon(rows.map((r) => String(r.pay_date ?? ""))),
+    incomeTax: deductionSum(rows, (n) => n === "所得税"),
+    socialEmployee: deductionSum(rows, isSocial),
+    employmentInsurance: deductionSum(rows, (n) => n === "雇用保険料"),
   };
+}
+
+/**
+ * 会計年度の税引前当期純損益(損益計算書の集計行、期首〜期末)。法人税の中間申告の要否の目安に使う(2026-12-10)。
+ * 取得できなければ null(0円にしない)
+ */
+export async function getRfPreTaxIncome(companyId: number, fiscalYear: number, deps: ForecastClientDeps = {}): Promise<number | null> {
+  const data = await freeeRead<{
+    trial_pl: { balances: { account_category_name?: string; account_item_name?: string; total_line?: boolean; closing_balance?: number }[] };
+  }>("trial_pl", ACCOUNTING_BASE_URL, "/api/1/reports/trial_pl", { company_id: companyId, fiscal_year: fiscalYear }, deps);
+  const row = data.trial_pl.balances.find((b) => b.total_line && !b.account_item_name && b.account_category_name === "税引前当期純損益金額");
+  return typeof row?.closing_balance === "number" ? row.closing_balance : null;
 }

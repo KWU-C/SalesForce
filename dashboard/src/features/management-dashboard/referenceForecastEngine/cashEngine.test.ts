@@ -174,3 +174,26 @@ describe("資金の参考予測(DEVの再計算)", () => {
     expect(o.notes.estimates.some((t) => t.includes("未取得"))).toBe(true);
   });
 });
+
+describe("人件費・納税の支払予定の日別予測への反映(2026-12-10)", () => {
+  it("12月賞与(確定明細)は振込日に手取りだけを置き、源泉・社会保険料は期間外(1月・1月末)なので置かない", () => {
+    const inp = inputs();
+    inp.bonus = { "2026-12": { count: 10, fixed: 10, gross: 2_000_000, deductions: 510_000, net: 1_490_000, payDate: "2026-12-10", incomeTax: 200_000, socialEmployee: 300_000, employmentInsurance: 10_000 } };
+    const o = computeCash(inp, []);
+    const std = o.cases.find((c) => c.id === "standard")!;
+    const cau = o.cases.find((c) => c.id === "cautious")!;
+    expect(std.months[1].byCategory["出金:賞与"]).toBe(-1_490_000);
+    expect(cau.months[1].byCategory["出金:賞与"]).toBe(-1_490_000); // 確定明細は慎重でも＋10%しない
+    expect(std.months[1].byCategory["出金:賞与の源泉所得税"]).toBeUndefined();
+    const net = o.paymentSchedule.items.find((i) => i.id === "bonusNet-2026-12")!;
+    expect(net.inForecastMonth).toBe("2026-12");
+    expect(o.dailyStandard.filter((e) => e.cat === "出金:賞与").map((e) => e.date)).toEqual([net.payDate]);
+  });
+
+  it("外注の登録済み支払が近い日に同額近くあっても、定例の口座振替(社会保険料)を落とさない", () => {
+    const inp = inputs();
+    inp.expenseDeals.push(deal({ type: "expense", amount: 2_010_000, dueAmount: 2_010_000, dueDate: "2026-11-30", details: [{ accountName: "[製]外注加工費", amount: 2_010_000, description: "" }] }));
+    const o = computeCash(inp, []);
+    expect(o.dailyStandard.some((e) => e.cat === "出金:定例(過去の銀行明細)" && e.date === "2026-11-30" && e.amount === -2_000_000)).toBe(true);
+  });
+});

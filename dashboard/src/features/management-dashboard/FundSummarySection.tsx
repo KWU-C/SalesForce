@@ -11,7 +11,7 @@ import {
   type FundForecastState,
   type ReserveDeduction,
 } from "./fundSummary";
-import { formatYenInt, formatMonthDay, type ReferenceForecastRecord } from "./referenceForecast";
+import { formatYenInt, formatMonthDay, type ReferenceForecastRecord, type ReferenceScheduledPayment } from "./referenceForecast";
 
 function monthEndLabel(month: number): string {
   return `${month}月末`;
@@ -313,6 +313,95 @@ function DeductionFormula({ d }: { d: ReserveDeduction }) {
         <span className="text-[var(--text-muted)]">{`。${d.included.map((i) => i.label).join("・")}は${m}月末予測に出金として含まれるため差し引かない`}</span>
       )}
     </li>
+  );
+}
+
+/** 支払済み・確定(明細・通知・登録済み)以外は「暫定」。月が替わっても確定扱いにせず、翌月以降に実績と照合する(2026-12-10) */
+export function isProvisional(i: ReferenceScheduledPayment): boolean {
+  return !(i.amountStatus === "支払済み" || i.amountStatus === "確定" || i.amountStatus === "登録済み");
+}
+
+function ScheduleTable({ items, caption }: { items: ReferenceScheduledPayment[]; caption: string }) {
+  return (
+    <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-1)]">
+      <table className="min-w-full text-sm">
+        <caption className="sr-only">{caption}</caption>
+        <thead>
+          <tr className="border-b border-[var(--border-hairline)]">
+            <th className={thLeft}>項目・対象期間</th>
+            <th className={thLeft}>支払日（見込み）</th>
+            <th className={th}>金額</th>
+            <th className={thLeft}>金額の確度</th>
+            <th className={thLeft}>時期</th>
+            <th className={thLeft}>予測への反映</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((i) => (
+            <tr key={i.id} className="border-b border-[var(--gridline)] align-top last:border-b-0">
+              <td className={`${tdLeft} whitespace-normal`}>
+                <span className="font-medium text-[var(--text-primary)]">{i.label}</span>
+                <span className="block text-xs text-[var(--text-secondary)]">{i.targetPeriod}</span>
+                <span className="mt-0.5 block max-w-xl text-xs leading-relaxed text-[var(--text-muted)]">{`出所：${i.source}。${i.basis}`}</span>
+              </td>
+              <td className={tdLeft}>
+                {i.payDate}
+                {i.dueDate && i.dueDate !== i.payDate && <span className="block text-xs text-[var(--text-muted)]">{`期限・支給日 ${i.dueDate}`}</span>}
+              </td>
+              <td className={`${td} font-semibold`}>{i.amount === null ? "金額未確定" : yen(i.amount).replace(/円$/, "")}</td>
+              <td className={tdLeft}>{isProvisional(i) ? `${i.amountStatus}（暫定）` : i.amountStatus}</td>
+              <td className={tdLeft}>{i.dateStatus}</td>
+              <td className={`${tdLeft} whitespace-normal`}>{i.forecastNote}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * 人件費・納税の支払予定(2026-12-10)。予測期間内のもの(日別予測に計上・支払済み)と、期間外・金額未確定のもの
+ * (「今後の主な支払予定」)を分けて出す。金額未確定は0円にしない。推計・金額未確定は「暫定」
+ */
+export function PaymentScheduleSection({ record }: { record: ReferenceForecastRecord }) {
+  const sched = record.paymentSchedule;
+  if (!sched) {
+    return <p className="text-sm text-[var(--text-secondary)]">この記録には人件費・納税の支払予定がありません（2026-12-10より前の計算方法の記録）。</p>;
+  }
+  const months = record.cash.cases.find((c) => c.id === "standard")?.months.map((m) => m.month) ?? [];
+  const lastMonth = months.at(-1) ?? record.baseDate.slice(0, 7);
+  const inWindow = sched.items.filter((i) => i.amount !== null && (i.inForecastMonth !== null || (i.amountStatus === "支払済み" && i.payDate.slice(0, 7) <= lastMonth)));
+  const later = sched.items.filter((i) => !inWindow.includes(i));
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-0.5 text-sm">
+        <h3 className="text-sm font-semibold text-[var(--text-primary)]">人件費・納税の支払予定</h3>
+        <p className="text-[var(--text-secondary)]">
+          賞与（振込・源泉所得税・社会保険料）・消費税・法人税等・労働保険。予測期間（{months.map(ymLabel).join("・")}）内のものは日別予測に出金として含め、期間外のものは「今後の主な支払予定」に出します。推計・金額未確定は暫定で、月が替わっても確定扱いにせず、翌月にfreeeの実績と照合します。単位：円。
+        </p>
+      </div>
+      <SubHeading>{`予測期間内（${months.map(ymLabel).join("・")}）`}</SubHeading>
+      {inWindow.length > 0 ? <ScheduleTable items={inWindow} caption="予測期間内の人件費・納税" /> : <p className="text-sm text-[var(--text-secondary)]">ありません。</p>}
+      <SubHeading>今後の主な支払予定（予測期間外・金額未確定）</SubHeading>
+      {later.length > 0 ? <ScheduleTable items={later} caption="今後の主な支払予定" /> : <p className="text-sm text-[var(--text-secondary)]">ありません。</p>}
+      <DetailsBox summary="支払予定の前提・確認・分からないこと">
+        <div className="flex flex-col gap-1">
+          <SubHeading>前提</SubHeading>
+          <NoteList items={sched.assumptions} />
+        </div>
+        {sched.checks.length > 0 && (
+          <div className="flex flex-col gap-1">
+            <SubHeading>確認</SubHeading>
+            <NoteList items={sched.checks} />
+          </div>
+        )}
+        <div className="flex flex-col gap-1">
+          <SubHeading>分からないこと・未確認</SubHeading>
+          <NoteList items={sched.unknowns} />
+        </div>
+      </DetailsBox>
+    </div>
   );
 }
 

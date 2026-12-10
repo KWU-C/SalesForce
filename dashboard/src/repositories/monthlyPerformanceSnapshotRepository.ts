@@ -7,7 +7,7 @@ import type { MonthlyPerformanceSnapshot } from "@/features/management-dashboard
 const COLLECTION = "monthlyPerformanceSnapshots";
 
 // (fiscalYear, month)で1件に決まるIDにする。再取得のたびに同じドキュメントを上書きするため、
-// 何度実行しても同じ月が二重に計上されない
+// 何度実行しても同じ月が二重に計上されない(前回の取得値は history に残す)
 function docId(fiscalYear: number, month: number): string {
   return `${fiscalYear}-${month}`;
 }
@@ -45,8 +45,19 @@ function createFirestoreStore(): MonthlyPerformanceStore {
     },
     async save(snapshot) {
       assertProductionDataWritable(COLLECTION);
-      // mergeせず丸ごと置き換える(古い算出バージョンのフィールドを残さない)
-      await getFirestoreClient().collection(COLLECTION).doc(docId(snapshot.fiscalYear, snapshot.month)).set(snapshot);
+      // mergeせず丸ごと置き換える(古い算出バージョンのフィールドを残さない)。置き換える前の取得値は、
+      // 履歴(サブコレクション history、ID=前回の取得日時)に残す(2026-12-10、ユーザー指定: 履歴は取得値で持つ)
+      const db = getFirestoreClient();
+      const ref = db.collection(COLLECTION).doc(docId(snapshot.fiscalYear, snapshot.month));
+      await db.runTransaction(async (tx) => {
+        const prev = await tx.get(ref);
+        if (prev.exists) {
+          const data = prev.data() as StoredFields;
+          const prevAt = typeof data.fetchedAt?.toDate === "function" ? data.fetchedAt.toDate().toISOString() : String(Date.now());
+          tx.set(ref.collection("history").doc(prevAt), { ...data, supersededAt: new Date() });
+        }
+        tx.set(ref, snapshot);
+      });
     },
   };
 }

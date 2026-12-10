@@ -150,13 +150,6 @@ describe("人件費・納税の支払予定(12月の基準日。12月賞与は�
     expect(byId(s.items, "consumptionTaxFinal-50")).toMatchObject({ amount: null, amountStatus: "金額未確定", payDate: "2027-10-29" });
   });
 
-  it("経理報告の額があればその額を使い、通知書と未照合なら推計のまま出所を書く", () => {
-    const s2 = computePaymentSchedule({ ...inp, knownPayments: [{ id: "consumptionTaxInterim-2027-01", amount: 5_499_700, source: "経理報告（テスト）", noticeChecked: false }] }, ctx);
-    const jan = byId(s2.items, "consumptionTaxInterim-2027-01");
-    expect(jan).toMatchObject({ amount: 5_499_700, amountStatus: "推計" });
-    expect(jan.source).toContain("税務署の通知書とは未照合");
-    expect(jan.basis).toContain("差 -300円");
-  });
 
   it("法人税等：前期が税引前損失なら中間は納付なしの見込み、確定は均等割などを前期実績で推計し、所得にかかる分は金額未確定(0円にしない)", () => {
     const interim = byId(s.items, "corporateTaxInterim-50");

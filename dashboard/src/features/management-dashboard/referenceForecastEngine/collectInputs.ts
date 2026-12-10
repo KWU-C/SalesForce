@@ -18,8 +18,7 @@ import type { ForecastClientDeps } from "@/services/freee/freeeForecastClient";
 import { addDays, addMonths, fiscalYearOf, lastDayOfMonth, ym } from "./calendar";
 import { bonusActual } from "./buildRecord";
 import { bonusPlan } from "./reserve";
-import type { RfInputs, RfKnownPayment, RfSfCost, RfSfProcess } from "./types";
-import { getReferenceForecastKnownPayments } from "@/repositories/referenceForecastRepository";
+import type { RfInputs, RfSfCost, RfSfProcess } from "./types";
 
 /**
  * DEVの再計算の入力を freee・Salesforce から集める(2026-11-18)。読み取りのみ。
@@ -37,8 +36,6 @@ export interface CollectDeps {
   freee?: ForecastClientDeps;
   getCompanyId?: () => Promise<number | null>;
   salesforce?: SalesforceQueryClient;
-  /** 経理報告・通知書から把握した納付額(Firestoreの設定) */
-  getKnownPayments?: () => Promise<RfKnownPayment[]>;
 }
 
 export class ReferenceForecastInputError extends Error {
@@ -146,7 +143,6 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
     priorPreTaxIncome: await getRfPreTaxIncome(companyId, fy - 1, f).catch(() => null),
     payableDeals: corporatePayableId ? await listRfDeals(companyId, { type: "expense", startIssueDate: since, accountItemId: corporatePayableId }, names, f) : [],
   };
-  const knownPayments = await (deps.getKnownPayments ?? getReferenceForecastKnownPayments)().catch(() => []);
 
   // Salesforce
   const sf = deps.salesforce ?? new SalesforceClient(getSalesforceJwtConfig());
@@ -238,6 +234,5 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
     sfCostTermsReadable,
     reserve: { trialBsByMonth, provisionalTaxDeals, consumptionTaxPayableDeals, consumptionTaxPayableJournals, closingJournals },
     corporateTax,
-    knownPayments,
   };
 }

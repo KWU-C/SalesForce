@@ -84,7 +84,6 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
   const assumptions: string[] = [];
   const checks: string[] = [];
   const unknowns: string[] = [];
-  const known = new Map((inp.knownPayments ?? []).map((k) => [k.id, k]));
   const unsettled = inp.expenseDeals.filter((d) => asof(d, base) > 0);
 
   const note = (item: Omit<ScheduleItem, "inForecastMonth" | "forecastNote">): ScheduleItem => {
@@ -372,9 +371,9 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
       const when = dateLikeLastYear(lastYear?.date ?? null, monthEndDue(`${fy}-${mm}`), deadline);
       const paid = thisTermPaid.find((x) => ym(x.date) === m || (ym(x.date) === addMonths(m, 1) && x.date <= deadline));
       const reg = inp.reserve.provisionalTaxDeals.find((d) => asof(d, base) > 0 && d.details.some((x) => x.description.includes("消費税")) && ym(d.dueDate ?? d.issueDate) === m);
-      const k = known.get(id);
-      const amount = paid ? paid.amount : reg ? asof(reg, base) : k ? k.amount : interimEst;
-      const status: ScheduleItem["amountStatus"] = paid ? "支払済み" : reg ? "登録済み" : k?.noticeChecked ? "確定" : "推計";
+      // 金額はfreeeの支払実績・登録済みの支払、無ければ前期の納付からの推計だけ(経理資料(PDF)の額は使わない。2026-12-10)
+      const amount = paid ? paid.amount : reg ? asof(reg, base) : interimEst;
+      const status: ScheduleItem["amountStatus"] = paid ? "支払済み" : reg ? "登録済み" : "推計";
       const estText = `${term - 1}期の消費税（国・地方の計）${yen(annual)}から国税分を78/100で${yen(nationalPrev)}と置き、国税${yen(natInterim)}（×3/12、100円未満切捨て）＋地方${yen(localInterim)}（国税×22/78、100円未満切捨て）＝${yen(interimEst)}`;
       items.push(
         note({
@@ -388,8 +387,8 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
           amount,
           amountStatus: status,
           dateStatus: paid ? "実績" : reg?.dueDate ? "登録済み" : "推計",
-          source: paid ? "freeeの支払実績" : reg ? "freeeに登録済みの未決済の支払" : k ? `${k.source}（${k.noticeChecked ? "通知書と照合済み" : "税務署の通知書とは未照合"}）` : "前期の申告・納付からの推計（通知書は未照合）",
-          basis: `${k && !paid && !reg ? `${k.source}の額${yen(k.amount)}。参考：` : ""}${estText}${k && !paid && !reg ? `（差 ${yen(k.amount - interimEst)}）` : ""}。支払日：${when.basis}`,
+          source: paid ? "freeeの支払実績" : reg ? "freeeに登録済みの未決済の支払" : "前期の納付実績（freee）からの推計（通知書は未照合）",
+          basis: `${estText}。支払日：${when.basis}`,
           registeredInForecast: !!reg?.dueDate && reg.dueDate <= windowEnd,
         })
       );

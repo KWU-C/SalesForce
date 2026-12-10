@@ -6,7 +6,6 @@ import {
   validateReferenceForecastRecord,
   type ReferenceForecastRecord,
 } from "@/features/management-dashboard/referenceForecast";
-import type { RfKnownPayment } from "@/features/management-dashboard/referenceForecastEngine/types";
 
 /**
  * 資金・損益の参考予測の保存先(2026-11-17、本番でも使用 2026-11-19)。
@@ -64,22 +63,3 @@ export async function getLatestReferenceForecast(
   return store.getLatest();
 }
 
-/**
- * 経理報告・通知書から把握した納付額(2026-12-10)。referenceForecastSettings/knownPayments の items に手で登録する
- * (実データはGitに置かない)。形の崩れた項目は使わない。無ければ空(推計だけで計算する)
- */
-export async function getReferenceForecastKnownPayments(): Promise<RfKnownPayment[]> {
-  if (!isReferenceForecastEnabled()) return [];
-  const snap = await getFirestoreClient().collection("referenceForecastSettings").doc("knownPayments").get();
-  const items = snap.exists ? (snap.data()?.items as unknown[] | undefined) : undefined;
-  if (!Array.isArray(items)) return [];
-  return items.filter(
-    (x): x is RfKnownPayment =>
-      !!x &&
-      typeof (x as RfKnownPayment).id === "string" &&
-      Number.isFinite((x as RfKnownPayment).amount) &&
-      (x as RfKnownPayment).amount > 0 &&
-      typeof (x as RfKnownPayment).source === "string" &&
-      typeof (x as RfKnownPayment).noticeChecked === "boolean"
-  );
-}

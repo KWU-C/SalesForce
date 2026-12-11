@@ -125,6 +125,52 @@ function MissingOutflows({ c }: { c: ReferenceCashCase }) {
   );
 }
 
+/** 確度の表示順(採用順位。2026-12-11) */
+const CONFIDENCE_ROWS = ["確定実績", "確定予定", "最新情報からの算出", "SF予定情報", "過去実績による推計"] as const;
+
+/** 重複として置かなかった予定(標準・慎重)。同じ取引を2つのデータから数えないために除いたもの */
+function DedupeSkips({ record }: { record: ReferenceForecastRecord }) {
+  const d = record.cash.checks.dedupe;
+  if (!d) return null;
+  const rows = d.skipped.filter((x) => (MAIN_CASH_CASE_IDS as readonly string[]).includes(x.case));
+  const caseLabel = (id: string) => record.cash.cases.find((c) => c.id === id)?.label ?? id;
+  return (
+    <div className="flex flex-col gap-1">
+      <SubHeading>確度の順位と、重複として除いた予定</SubHeading>
+      <p className="text-xs text-[var(--text-muted)]">
+        {`採用順位：${d.confidenceOrder.join(" ＞ ")}。同じ取引を2つのデータから数えないよう、上位のデータがあるものは下位から置かない（ID、または種類・対象期間・取引先・金額で判定）。`}
+        {d.collisions.length > 0 ? `同じ取引を2回置いた可能性：${d.collisions.length}件（要確認）` : "同じ取引を2回置いたもの：なし"}
+      </p>
+      {rows.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-xs">
+            <thead>
+              <tr>
+                <th className={tdLeft}>ケース・月</th>
+                <th className={tdLeft}>除いた予定</th>
+                <th className={tdLeft}>理由</th>
+                <th className={td}>件数</th>
+                <th className={td}>金額</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((x, i) => (
+                <tr key={`d-${i}`} className="border-t border-[var(--gridline)]">
+                  <td className={tdLeft}>{`${caseLabel(x.case)} ${monthLabel(x.month)}`}</td>
+                  <td className={tdLeft}>{x.label}</td>
+                  <td className={tdLeft}>{x.reason}</td>
+                  <td className={td}>{x.count}</td>
+                  <td className={td}>{formatYenDelta(x.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const missingMark = (c: ReferenceCashCase) => (c.missingOutflows?.length ? "（未取得の支出あり）" : "");
 
 function CaseBreakdown({ c }: { c: ReferenceCashCase }) {
@@ -139,6 +185,12 @@ function CaseBreakdown({ c }: { c: ReferenceCashCase }) {
               {`${monthLabel(m.month)}：${formatYenInt(m.start)} → ${formatYenInt(m.end)}（増減 ${formatYenDelta(m.end - m.start)}）`}
             </caption>
             <tbody>
+              {CONFIDENCE_ROWS.filter((k) => m.byConfidence?.[k] !== undefined).map((k) => (
+                <tr key={`q-${k}`} className="border-t border-[var(--gridline)]">
+                  <td className={tdLeft}>{`確度：${k}`}</td>
+                  <td className={td}>{formatYenDelta(m.byConfidence?.[k] ?? 0)}</td>
+                </tr>
+              ))}
               {Object.entries(m.byBasis).map(([k, v]) => (
                 <tr key={`b-${k}`} className="border-t border-[var(--gridline)]">
                   <td className={tdLeft}>{`根拠：${k}`}</td>
@@ -302,7 +354,8 @@ export function ReferenceCashForecastSection({ record }: { record: ReferenceFore
         </p>
       </DetailsBox>
 
-      <DetailsBox summary="ケース・月ごとの内訳（根拠別・分類別）">
+      <DetailsBox summary="ケース・月ごとの内訳（確度別・根拠別・分類別）">
+        <DedupeSkips record={record} />
         {record.cash.cases.map((c) => (
           <CaseBreakdown key={c.id} c={c} />
         ))}

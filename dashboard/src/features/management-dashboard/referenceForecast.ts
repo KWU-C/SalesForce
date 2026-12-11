@@ -24,6 +24,16 @@ export interface ReferenceCashMonth {
   minIntraday: number;
   byBasis: Record<string, number>;
   byCategory: Record<string, number>;
+  /** 確度別の増減(2026-12-11〜。それより前の記録には無い)。確定実績・確定予定・最新情報からの算出・SF予定情報・過去実績による推計 */
+  byConfidence?: Record<string, number>;
+}
+
+/** 重複として置かなかった予定の集計(2026-12-11〜)。取引先名・IDは残さない */
+export interface ReferenceDedupeChecks {
+  confidenceOrder: string[];
+  skipped: { case: string; month: string; type: string; label: string; reason: string; keptConfidence: string | null; count: number; amount: number }[];
+  near: { case: string; type: string; period: string | null; candidateAmount: number; existingAmount: number }[];
+  collisions: { case: string; labels: string[] }[];
 }
 
 export interface ReferenceCashCase {
@@ -71,6 +81,8 @@ export interface ReferenceForecastRecord {
       payrollDecember: { count: number; fixed: number; transfer: number; expense: number; calculatedAt: string; workedZero: number } | null;
       /** 推計に使った過去明細からの集計・ケースごとの仮定(2026-11-18) */
       adjustments?: Record<string, unknown>;
+      /** 確度と重複の確認(2026-12-11〜) */
+      dedupe?: ReferenceDedupeChecks;
     };
   };
   matching: {
@@ -270,7 +282,7 @@ const REFERENCE_FORECAST_DEV_DATABASE_ID = "dashboard-dev";
  * 参考予測の計算方法の版(2026-11-19、2026-12-10 人件費・納税の支払予定を追加、2026-12-11 支払日が推計の支払予定を「推計・仮定」に区分・未処理の積金満期を記録)。資金予測・入金照合・準備額・支払見込額の計算方法を変えたら上げる。
  * 来月の予実照合で、どの方法で計算した記録かを確かめるために記録に保存する
  */
-export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-12-11";
+export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-12-11b";
 
 /** 保存前の検査。形が崩れた記録・金額でない値・取引先名らしき項目を持つ記録は保存しない */
 export function validateReferenceForecastRecord(value: unknown): string[] {
@@ -290,6 +302,10 @@ export function validateReferenceForecastRecord(value: unknown): string[] {
       if (![m.start, m.end, m.minEndOfDay?.amount, m.minIntraday].every(Number.isFinite)) errors.push(`${c.id} ${m.month} の金額が数値ではありません`);
       const sum = Object.values(m.byBasis).reduce((a, b) => a + b, 0);
       if (sum !== m.end - m.start) errors.push(`${c.id} ${m.month} の根拠別の合計(${sum})が残高の増減(${m.end - m.start})と一致しません`);
+      if (m.byConfidence) {
+        const cs = Object.values(m.byConfidence).reduce((a, b) => a + b, 0);
+        if (cs !== m.end - m.start) errors.push(`${c.id} ${m.month} の確度別の合計(${cs})が残高の増減(${m.end - m.start})と一致しません`);
+      }
     }
   }
   for (const item of r.paymentReserve?.items ?? []) {

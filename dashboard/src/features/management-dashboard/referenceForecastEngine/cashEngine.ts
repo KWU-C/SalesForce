@@ -16,6 +16,7 @@ import type { SfReceiptEvent } from "./salesMatching";
 import type { RfDeal, RfInputs, RfPayrollMonth, RfWalletTxn } from "./types";
 import { computePaymentSchedule, type PaymentScheduleResult } from "./paymentSchedule";
 import { computeUnregisteredGaichu } from "./unregisteredGaichu";
+import { CONFIDENCE_ORDER, DedupeLedger, defaultConfidence, type Confidence } from "./provenance";
 
 /**
  * 資金の参考予測(当月の基準日の翌日〜翌月末、日別)。scripts/reference-forecast/engine.py(2026-11-18版)の移植で、
@@ -50,6 +51,19 @@ interface Ev {
   basis: string;
   acct: Acct;
   pclass: PayClass | null;
+  /** 確度(採用順位。2026-12-11) */
+  confidence: Confidence;
+}
+
+/** 出来事の採用根拠(重複の判定用。記録には件数・金額・理由だけを残す) */
+interface EvMeta {
+  confidence?: Confidence;
+  /** 取引ID・案件IDなど(同じIDは同じ取引) */
+  ids?: string[];
+  type?: string;
+  period?: string | null;
+  partner?: string | null;
+  unique?: boolean;
 }
 
 const TAX_SOCIAL = ["法定福利費", "預り金", "租税公課", "未払法人税", "未払消費税", "未払費用"];
@@ -95,6 +109,8 @@ export interface CashEngineOutput {
       minIntraday: number;
       byBasis: Record<string, number>;
       byCategory: Record<string, number>;
+      /** 確度別の増減(2026-12-11)。合計は月の増減と一致する */
+      byConfidence: Record<string, number>;
     }[];
   }[];
   dec31Receipts: { sfAdded: number; sfAddedStandardKinds: number; freeeUnsettled: number };
@@ -104,6 +120,8 @@ export interface CashEngineOutput {
   paymentSchedule: PaymentScheduleResult;
   /** 日別の出来事(標準ケース)。記録には入れず、確認用 */
   dailyStandard: { date: string; amount: number; cat: string; group: string; basis: string; acct: Acct }[];
+  /** 日別の出来事(全ケース)。記録には入れず、改修前後の比較・確認用(2026-12-11) */
+  dailyByCase: { id: CaseId; events: { date: string; amount: number; cat: string; group: string; basis: string; acct: Acct; confidence: Confidence }[] }[];
 }
 
 /**
@@ -430,6 +448,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     skippedRecurring: [] as { month: string; label: string; amount: number; reason: string }[],
   };
   const applied: Record<string, Record<string, unknown>> = {};
+  /** 置いた出来事・重複として置かなかった出来事の台帳(ケースごと。2026-12-11) */
+  const ledger = new DedupeLedger();
   for (const t of BANK_OUT.filter((t) => t.date >= `${M}-01` && t.date <= BASE)) {
     const ot = ownTransfer(t);
     if (ot) checks.ownTransfers[ot] += 1;
@@ -439,19 +459,20 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
   const incomeEvents = (caseId: CaseId) => {
     const k = CASES[caseId].assume;
     const rec: Record<string, unknown[]> = { notes: [], lateSlip: [], sfMoved: [], sfExcluded: [] };
-    const out: (Omit<Ev, "acct" | "pclass"> & { sfKind?: string })[] = [];
+    const out: (Omit<Ev, "acct" | "pclass" | "confidence"> & { sfKind?: string; meta: EvMeta })[] = [];
     for (const d of inp.incomeDeals) {
       const dd = d.dueDate ?? "";
       // 基準日より後に決済済みの入金は、決済日に置く(起点残高に入っていないため。2026-12-10)
       for (const p of d.payments) {
         if (p.date > BASE && p.date <= WIN[N][1] && p.walletableType === "bank_account") {
-          out.push({ date: p.date, amount: p.amount, cat: "入金:売掛", group: "登録済み", basis: "登録済み(freeeで基準日より後に決済済み)" });
+          out.push({ date: p.date, amount: p.amount, cat: "入金:売掛", group: "登録済み", basis: "登録済み(freeeで基準日より後に決済済み)", meta: { confidence: "確定実績", ids: [`freee:deal:${d.id}:paid:${p.date}`] } });
         }
       }
       const due = d.dueAmount;
       if (!(d.issueDate <= BASE && due > 0 && dd >= WIN[M][0] && dd <= WIN[N][1])) continue;
       if (d.partnerId !== null && notesPartners.has(d.partnerId)) {
         rec.notes.push({ due: dd, amount: due, assumedCashMonth: ym(monthEndNext(monthEndNext(dd))) });
+        ledger.skip(caseId, { date: dd, amount: due, type: "売掛金の入金", period: ym(dd), confidence: "確定予定", label: "freeeの未決済の売上（電子債権・手形の取引先）" }, "電子債権・手形で受け取り、約2か月後に現金化と置くため預金の入金に置かない");
         continue;
       }
       const lag = d.partnerId !== null ? lateLag.get(d.partnerId) : undefined;
@@ -464,10 +485,11 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
           cat: "入金:売掛(入金遅れの仮定)",
           group: "推計・仮定",
           basis: `仮定(慎重: ${dd}期日の売上が翌月へずれる。月末期日を${lag}日遅れて入金した実績と期日超過の未入金がある取引先)`,
+          meta: { confidence: "過去実績による推計", ids: [`freee:deal:${d.id}`] },
         });
         continue;
       }
-      out.push({ date: dd, amount: due, cat: "入金:売掛", group: "登録済み", basis: "登録済み(freeeの未決済の売上)" });
+      out.push({ date: dd, amount: due, cat: "入金:売掛", group: "登録済み", basis: "登録済み(freeeの未決済の売上)", meta: { confidence: "確定予定", ids: [`freee:deal:${d.id}`] } });
     }
     for (const e of sfEvents) {
       let { date } = e;
@@ -477,6 +499,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       if (e.kind === "SF予定" && date >= WIN[M][0] && date <= WIN[M][1] && e.billed === date) {
         if (e.freeeSameAmountLater) {
           rec.sfExcluded.push({ sfId: e.sfId, amount: e.amount, reason: "同じ取引先に同額のfreee取引が請求月以降にあるため加えない" });
+          ledger.skip(caseId, { date, amount: e.amount, type: "売掛金の入金", period: ym(e.billed), confidence: "SF予定情報", label: "Salesforceの入金予定（freee未登録）" }, "同じ取引先に同額のfreee取引が請求月以降にあるため（freeeの取引を優先）");
           continue;
         }
         const to = monthEndNext(e.billed);
@@ -486,7 +509,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         basis = `仮定(Salesforceの入金予定日が請求日と同じ${mdLabel(e.billed)}のため、請求の翌月末に入金と仮定。確定情報ではない)`;
         cat = "入金:売掛(SF追加・入金月は仮定)";
       }
-      out.push({ date, amount: e.amount, cat, group, basis, sfKind: e.kind });
+      out.push({ date, amount: e.amount, cat, group, basis, sfKind: e.kind, meta: { confidence: "SF予定情報", ids: [`sf:${e.sfId}`] } });
     }
     // build() が同じオブジェクトに書き足すため、置き換えずに加える
     Object.assign((applied[caseId] ??= {}), rec);
@@ -514,17 +537,31 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     const [lo, hi] = WIN[month];
     const isM = month === M;
     const rec = (applied[caseId] ??= {});
-    const ev = (date: string, amount: number, cat: string, group: string, basis: string, acct: Acct = "当座普通", pclass: PayClass | null = null) => {
+    const ev = (date: string, amount: number, cat: string, group: string, basis: string, acct: Acct = "当座普通", pclass: PayClass | null = null, meta: EvMeta = {}) => {
       const d = shiftDate(date, amount > 0 ? "in" : "out", yearEnd);
       if (d === null || Math.round(amount) === 0) return;
-      E.push({ date: d, amount: Math.round(amount), cat, group, basis, acct, pclass });
+      const confidence = meta.confidence ?? defaultConfidence(group);
+      E.push({ date: d, amount: Math.round(amount), cat, group, basis, acct, pclass, confidence });
+      // 定期への積立の入金側(定期口座)は、同じ振替の片側なので台帳には出金側だけを記録する
+      if (acct === "当座普通")
+        ledger.place(caseId, {
+          type: meta.type ?? cat,
+          period: meta.period ?? null,
+          partner: meta.partner ?? null,
+          ids: meta.ids ?? [],
+          unique: meta.unique,
+          amount: Math.round(amount),
+          date: d,
+          confidence,
+          label: cat,
+        });
     };
     const inWin = (d: string) => d >= lo && d <= hi;
 
     for (const x of incomeFor(caseId)) {
       if (!inWin(x.date)) continue;
       if (x.sfKind && !includeSf[k][isM ? "M" : "N"].includes(x.sfKind)) continue;
-      ev(x.date, x.amount, x.cat, x.group, x.basis);
+      ev(x.date, x.amount, x.cat, x.group, x.basis, "当座普通", null, x.meta);
     }
 
     // 給与明細の経費精算は給与振込に含まれる。支給日期日で登録済みの経費精算の支払は、明細の経費精算と同額なら数えない
@@ -537,6 +574,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     const reimbDedupe = !!st && st.expense > 0 && Math.abs(reimbSum - st.expense) <= Math.max(1000, st.expense * 0.01);
     rec[`reimbursement_${month}`] = { payDate, registered: reimbSum, statementExpense: st?.expense ?? 0, excluded: reimbDedupe };
     const reimbIds = new Set(reimbDedupe ? reimb.map((d) => d.id) : []);
+    if (reimbDedupe && inWin(payDate))
+      ledger.skip(caseId, { date: payDate, amount: -reimbSum, type: "経費精算", period: month, confidence: "確定予定", label: "支給日期日で登録済みの経費精算" }, "給与明細の振込額に含まれる経費精算と同額のため（給与明細を優先）");
 
     for (const d of inp.expenseDeals) {
       const dd = d.dueDate ?? "";
@@ -545,15 +584,19 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       const cat = { 借入返済: "出金:借入返済", "税・社会保険": "出金:税社保", 外注: "出金:外注", 一般経費: "出金:一般経費", 人件費: "出金:給与・賞与(登録済み)" }[c];
       // 基準日より後に決済済みの支払は、決済日に置く(起点残高に入っていないため。期日ではなく実際の出金日。2026-12-10)
       for (const p of d.payments) {
-        if (p.date > BASE && inWin(p.date) && p.walletableType === "bank_account") ev(p.date, -p.amount, cat, "登録済み", "登録済み(freeeで基準日より後に決済済み)", "当座普通", c);
+        if (p.date > BASE && inWin(p.date) && p.walletableType === "bank_account")
+          ev(p.date, -p.amount, cat, "登録済み", "登録済み(freeeで基準日より後に決済済み)", "当座普通", c, { confidence: "確定実績", ids: [`freee:deal:${d.id}:paid:${p.date}`] });
       }
       // 未決済の残り。支払は発生日が基準日より後でも、登録済み(借入返済の予定など)なら数える(2026-11-18、Python版は発生日で絞って12月の借入返済が漏れていた)
-      if (d.dueAmount > 0 && inWin(dd)) ev(dd, -d.dueAmount, cat, "登録済み", "登録済み(freeeの未決済の支払)", "当座普通", c);
+      if (d.dueAmount > 0 && inWin(dd)) ev(dd, -d.dueAmount, cat, "登録済み", "登録済み(freeeの未決済の支払)", "当座普通", c, { confidence: "確定予定", ids: [`freee:deal:${d.id}`] });
     }
     // 基準日より後に登録済みの、銀行口座からカード等(銀行口座以外)への振替。起点残高に入っていないため振替日に置く(2026-12-10)
     for (const x of inp.transfers) {
       if (x.date > BASE && inWin(x.date) && walletType.get(x.fromWalletableId) === "bank_account" && (walletType.get(x.toWalletableId) ?? "bank_account") !== "bank_account") {
-        ev(x.date, -x.amount, "出金:カード等への振替(登録済み)", "登録済み", `登録済み(freeeの振替、${walletName.get(x.toWalletableId) ?? "カード等"}へ)`);
+        ev(x.date, -x.amount, "出金:カード等への振替(登録済み)", "登録済み", `登録済み(freeeの振替、${walletName.get(x.toWalletableId) ?? "カード等"}へ)`, "当座普通", null, {
+          confidence: "確定実績",
+          ids: [`freee:transfer:${x.date}:${x.amount}:${x.fromWalletableId}:${x.toWalletableId}`],
+        });
       }
     }
     const registered = (cls: PayClass, lo2: string, hi2: string) => {
@@ -576,6 +619,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     const registeredPayroll = E.filter((e) => e.pclass === "人件費" && ym(e.date) === month && e.date <= addDays(payDate, 3) && Number(e.date.slice(8, 10)) >= 15).reduce((s2, e) => s2 - e.amount, 0);
     const payrollRegistered = !!st && registeredPayroll >= st.transfer * 0.5;
     rec[`payroll_${month}`] = { alreadyPaid, registered: registeredPayroll, payrollRegistered, offsetBusinessDays: payOffset };
+    if (st && payrollRegistered)
+      ledger.skip(caseId, { date: payDate, amount: -st.transfer, type: "給与振込", period: month, confidence: "最新情報からの算出", label: "給与明細の振込額" }, "給与の取引がfreeeに登録済みのため（登録済みの取引を優先）");
     if (!alreadyPaid && !payrollRegistered) {
       let bankDay = businessDaysBefore(previousBusinessDay(payDate), payOffset);
       if (bankDay < lo) bankDay = nextBusinessDay(lo);
@@ -591,7 +636,13 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
             : draft
               ? `推計(給与明細の下書き${st.count}件・未確定。${st.calculatedAt}計算で勤怠と経費精算が未反映)`
               : `登録済み(給与明細の振込額・未確定${st.count - st.fixed}件、勤怠反映済み、経費精算を含む)`;
-        ev(bankDay, -fallback.transfer, "出金:給与", group, `${basis}／振込日は支給日の${payOffset}営業日前(過去の振込から推定)`);
+        ev(bankDay, -fallback.transfer, "出金:給与", group, `${basis}／振込日は支給日の${payOffset}営業日前(過去の振込から推定)`, "当座普通", null, {
+          confidence: !st ? "過去実績による推計" : fixed ? "確定予定" : "最新情報からの算出",
+          ids: [`payroll:${month}`],
+          type: "給与振込",
+          period: month,
+          unique: true,
+        });
         // 慎重の翌月は、前年同月の差(12月は年末調整などで大きい)も含めた最大
         const usePrevYear = k === "慎重" && month === N && prevYearGap !== null;
         const gap = k === "慎重" ? Math.max(gapStat.max, usePrevYear ? (prevYearGap as NonNullable<typeof prevYearGap>).gap : 0) : gapStat.mean;
@@ -622,15 +673,24 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     // 人件費・納税の支払予定(賞与の振込・源泉所得税・社会保険料、消費税・法人税等・労働保険。2026-12-10)。
     // 登録済みの未決済の支払として既に入っているもの・支払済み・金額未確定のものは置かない
     for (const it of legacy ? [] : schedule.items) {
-      if (it.amount === null || it.amount <= 0 || it.amountStatus === "支払済み" || it.registeredInForecast || it.placedByRecurring) continue;
+      if (it.amount === null || it.amount <= 0 || it.amountStatus === "支払済み" || it.placedByRecurring) continue;
       const date = k === "慎重" ? (it.cautiousPayDate ?? it.payDate) : it.payDate;
       if (date <= BASE || !inWin(date)) continue;
+      if (it.registeredInForecast) {
+        ledger.skip(caseId, { date, amount: -it.amount, type: it.kind, period: it.targetPeriod, confidence: "最新情報からの算出", label: it.label }, "freeeに登録済みの未決済の取引として計上済みのため（登録済みの取引を優先）");
+        continue;
+      }
       const amount = k === "慎重" ? (it.cautiousAmount ?? it.amount) : it.amount;
       // 金額が明細等で分かっても、支払日が推計なら確定・登録済みとは扱わない(2026-12-11 ユーザー指示)
       const dateFixed = it.dateStatus !== "推計";
       const group = it.amountStatus !== "推計" && dateFixed ? "登録済み" : "推計・仮定";
       const statusText = it.amountStatus === "推計" ? "推計" : dateFixed ? it.amountStatus : `金額${it.amountStatus}・支払日推計`;
-      ev(date, -amount, it.category, group, `${statusText}(${it.label}・${it.targetPeriod}。${it.source}${k === "慎重" && amount !== it.amount ? "。慎重は＋10%" : ""})`);
+      ev(date, -amount, it.category, group, `${statusText}(${it.label}・${it.targetPeriod}。${it.source}${k === "慎重" && amount !== it.amount ? "。慎重は＋10%" : ""})`, "当座普通", null, {
+        confidence: it.amountStatus === "推計" ? "過去実績による推計" : dateFixed ? "確定予定" : "最新情報からの算出",
+        ids: [`schedule:${it.id}`],
+        type: it.kind,
+        period: it.targetPeriod,
+      });
     }
 
     // 定例の出金
@@ -655,6 +715,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
             : [];
         if (observed.length > 0 && observed.every((t) => t.status !== 1)) {
           if (caseId === "standard") checks.skippedRecurring.push({ month, label: line.label, amount, reason: `基準日より後の銀行明細で処理済み（${observed.map((t) => t.date).join("・")}、登録済みの取引・振替で計上）` });
+          ledger.skip(caseId, { date, amount: -amount, type: "定例の出金", period: nominal, confidence: "過去実績による推計", label: `定例の出金（${line.label}）` }, "基準日より後の銀行明細で処理済み（登録済みの取引・振替を優先）");
           continue;
         }
         // 外注の支払(取引先への振込)は定例の出金(口座振替など)と同じ支払にならない。金額が近くても重ねない判定に使わない(2026-12-10:
@@ -670,9 +731,14 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         }
         if (single || classSum) {
           if (caseId === "standard") checks.skippedRecurring.push({ month, label: line.label, amount, reason: single ? "同額に近い登録済みの支払が近い日にあるため" : "同じ分類の登録済みの支払の合計が同額に近いため" });
+          ledger.skip(caseId, { date, amount: -amount, type: "定例の出金", period: nominal, confidence: "過去実績による推計", label: `定例の出金（${line.label}）` }, single ? "同額に近い登録済みの支払が近い日にあるため（登録済みを優先）" : "同じ分類の登録済みの支払の合計が同額に近いため（登録済みを優先）");
           continue;
         }
-        ev(date, -amount, "出金:定例(過去の銀行明細)", "過去明細(定例)", `過去明細(直近3か月のうち${line.months.length}か月にある出金の${k === "慎重" ? "中央値と直近の月の大きい方" : "中央値"}、${line.label})`);
+        ev(date, -amount, "出金:定例(過去の銀行明細)", "過去明細(定例)", `過去明細(直近3か月のうち${line.months.length}か月にある出金の${k === "慎重" ? "中央値と直近の月の大きい方" : "中央値"}、${line.label})`, "当座普通", null, {
+          ids: [`recurring:${line.key}:${line.bucket}:${nominal}`],
+          type: "定例の出金",
+          period: nominal,
+        });
       }
     }
     for (const td of timeDepositLines) {
@@ -735,7 +801,13 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     for (const x of placedUnreg(k)) {
       if (!inWin(x.payDate)) continue;
       ev(x.payDate, -x.unregistered, "出金:外注(未登録・支払日は推定)", "推計・仮定",
-        `仮定(Salesforceの${monthLabel(unregisteredGaichu.month)}仕入の原価でfreee未登録${x.inStandard ? "" : `。慎重だけに置く理由: ${x.cautiousOnlyReason}`}。支払日の根拠: ${x.payDateBasis})`);
+        `仮定(Salesforceの${monthLabel(unregisteredGaichu.month)}仕入の原価でfreee未登録${x.inStandard ? "" : `。慎重だけに置く理由: ${x.cautiousOnlyReason}`}。支払日の根拠: ${x.payDateBasis})`, "当座普通", "外注", {
+          confidence: "SF予定情報",
+          ids: [`sfcost:${x.vendor}:${unregisteredGaichu.month}`],
+          type: "外注",
+          period: unregisteredGaichu.month,
+          partner: x.vendor,
+        });
     }
     return E.sort((a, b) => (a.date === b.date ? b.amount - a.amount : a.date < b.date ? -1 : 1));
   };
@@ -764,21 +836,27 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
 
   const baseBal: Record<Acct, number> = { 当座普通: inp.baseBalances.checking, 定期: inp.baseBalances.timeDeposit };
   let dailyStandard: CashEngineOutput["dailyStandard"] = [];
+  const dailyByCaseRaw: CashEngineOutput["dailyByCase"][number][] = [];
+  const dailyByCase = { push: (x: CashEngineOutput["dailyByCase"][number]) => dailyByCaseRaw.push(x) };
   const cases = (Object.keys(CASES) as CaseId[]).map((caseId) => {
     let start = { ...baseBal };
     const months = [M, N].map((month) => {
       const { E, bal, low, worst } = run(month, caseId, start);
       const byBasis: Record<string, number> = {};
       const byCategory: Record<string, number> = {};
+      const byConfidence: Record<string, number> = {};
       for (const e of E) {
         if (e.acct !== "当座普通") continue;
         byBasis[e.group] = (byBasis[e.group] ?? 0) + e.amount;
         byCategory[e.cat] = (byCategory[e.cat] ?? 0) + e.amount;
+        byConfidence[e.confidence] = (byConfidence[e.confidence] ?? 0) + e.amount;
       }
       const sum = Object.values(byBasis).reduce((a, b) => a + b, 0);
       if (sum !== bal["当座普通"] - start["当座普通"]) throw new Error("検算: 根拠別の合計が残高の増減と一致しません");
+      if (Object.values(byConfidence).reduce((a, b) => a + b, 0) !== sum) throw new Error("検算: 確度別の合計が残高の増減と一致しません");
+      dailyByCase.push({ id: caseId, events: E.map(({ date, amount, cat, group, basis, acct, confidence }) => ({ date, amount, cat, group, basis, acct, confidence })) });
       if (caseId === "standard") dailyStandard = [...dailyStandard, ...E.map(({ date, amount, cat, group, basis, acct }) => ({ date, amount, cat, group, basis, acct }))];
-      const out = { month, start: start["当座普通"], end: bal["当座普通"], minEndOfDay: { date: low[0], amount: low[1] }, minIntraday: worst, byBasis, byCategory };
+      const out = { month, start: start["当座普通"], end: bal["当座普通"], minEndOfDay: { date: low[0], amount: low[1] }, minIntraday: worst, byBasis, byCategory, byConfidence };
       start = bal;
       return out;
     });
@@ -913,6 +991,13 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
           bankUnprocessed: bank.filter((t) => t.status === 1).map((t) => ({ date: t.date, amount: signed(t), walletableId: t.walletableId })),
         };
       })(),
+      // 確度と重複の確認(2026-12-11)。取引先名・IDは残さず、件数・金額・理由だけ
+      dedupe: {
+        confidenceOrder: CONFIDENCE_ORDER,
+        skipped: summarizeSkips(ledger.skipped),
+        near: ledger.near.map(({ scope, type, period, candidateAmount, existingAmount }) => ({ case: scope, type, period, candidateAmount, existingAmount })),
+        collisions: ledger.collisions.map(({ scope, labels }) => ({ case: scope, labels })),
+      },
       ownTransfers: checks.ownTransfers,
       excludedFromBulk: [...checks.excludedFromBulk.entries()].map(([key, amount]) => {
         const [c, m, cls] = key.split("\u0000");
@@ -944,6 +1029,28 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     notes,
     paymentSchedule: schedule,
     dailyStandard,
+    dailyByCase: mergeDaily(dailyByCaseRaw),
   };
+}
+
+/** 月ごとに分かれた日別の出来事をケースごとにまとめる */
+function mergeDaily(xs: CashEngineOutput["dailyByCase"]): CashEngineOutput["dailyByCase"] {
+  const by = new Map<CaseId, CashEngineOutput["dailyByCase"][number]["events"]>();
+  for (const x of xs) by.set(x.id, [...(by.get(x.id) ?? []), ...x.events]);
+  return [...by.entries()].map(([id, events]) => ({ id, events }));
+}
+
+/** 重複として置かなかった出来事を、ケース・月・種類・理由ごとに集計する(取引先名を残さない) */
+function summarizeSkips(xs: DedupeLedger["skipped"]) {
+  const by = new Map<string, { case: string; month: string; type: string; label: string; reason: string; keptConfidence: Confidence | null; count: number; amount: number }>();
+  for (const x of xs) {
+    const month = x.date.slice(0, 7);
+    const key = [x.scope, month, x.type, x.label, x.reason].join("\u0000");
+    const e = by.get(key) ?? { case: x.scope, month, type: x.type, label: x.label, reason: x.reason, keptConfidence: x.keptConfidence, count: 0, amount: 0 };
+    e.count += 1;
+    e.amount += x.amount;
+    by.set(key, e);
+  }
+  return [...by.values()].sort((a, b) => (a.case === b.case ? (a.month === b.month ? a.type.localeCompare(b.type) : a.month < b.month ? -1 : 1) : a.case < b.case ? -1 : 1));
 }
 

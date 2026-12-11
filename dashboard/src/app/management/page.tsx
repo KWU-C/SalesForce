@@ -56,6 +56,9 @@ import { RefreshMonthButton } from "@/features/management-dashboard/RefreshMonth
 import { AccountingConfirmationForm } from "@/features/management-dashboard/AccountingConfirmationForm";
 import type { AccountingConfirmation } from "@/features/management-dashboard/accountingConfirmation";
 import { getAccountingConfirmation } from "@/repositories/accountingConfirmationRepository";
+import { getRevenueTargets } from "@/repositories/revenueTargetRepository";
+import { RevenueTargetForm } from "@/features/management-dashboard/RevenueTargetForm";
+import type { RevenueTargets } from "@/features/management-dashboard/revenueTarget";
 import { getRequestIapEmail } from "@/services/iap/getRequestIapEmail";
 import { isManagementDashboardAuthorized } from "@/config/managementDashboardAccess";
 import { getFreeeConnectionStatus } from "@/repositories/freeeAuthRepository";
@@ -155,6 +158,8 @@ export default async function ManagementPage() {
   let accountingConfirmation: AccountingConfirmation | null = null;
   let referenceForecast: ReferenceForecastRecord | null = null;
   let accountingConfirmationError = false;
+  // 売上高の年間目標(2026-12-11、Firestore)。読めなければ対目標を出さない
+  let revenueTargets: RevenueTargets | null = null;
   let cashFlowByMonth: (MonthlyCashFlow | null)[] = [];
   let cashFlowError = false;
   let loanStatus: LoanStatusSnapshot | null = null;
@@ -304,6 +309,11 @@ export default async function ManagementPage() {
       } catch {
         console.error("[management page] 経理確認の対象月の読み込みに失敗しました");
         accountingConfirmationError = true;
+      }
+      try {
+        revenueTargets = await getRevenueTargets();
+      } catch {
+        console.error("[management page] 売上目標の読み込みに失敗しました");
       }
       // 月次P/L(monthlyPlSnapshots)は経理月次報告・資金繰り見通しのfreee比較に使う。画面のグラフは
       // 月次業績の推移へ置き換えたが、当月分の遅延取得は従来どおり行う
@@ -466,7 +476,9 @@ export default async function ManagementPage() {
   ).map((t) => ({ ...t, reason: excludedMonthReason(t, lookupPerformance) }));
   // 経営サマリーの行(2026-12-10、ユーザー指定)。実績はfreeeの取得値、予測は損益予測。損益予測を計算する仕組みが
   // 無いため予測は未計算とし、財務・資金繰りタブの古い損益の参考試算や経理資料(PDF)の値では埋めない
+  const currentAnnualRevenueTarget = revenueTargets?.annualByTerm[String(currentTerm)] ?? null;
   const summaryRows = buildManagementSummaryRows({
+    annualRevenueTarget: currentAnnualRevenueTarget,
     actualThrough: adjustedThrough,
     currentMonth: targetMonth(currentTerm, currentMonth),
     lookup: lookupPerformance,
@@ -570,11 +582,14 @@ export default async function ManagementPage() {
           rows={summaryRows}
           basisNote={summaryExcludedNote ? `${summaryBasisNote}。${summaryExcludedNote}` : summaryBasisNote}
           action={
-            <AccountingConfirmationForm
-              currentMonth={accountingConfirmation?.throughMonth ?? null}
-              defaultMonth={adjustedThrough?.key ?? previousMonthTarget.key}
-              maxMonth={previousMonthTarget.key}
-            />
+            <div className="flex flex-wrap items-start gap-2">
+              <AccountingConfirmationForm
+                currentMonth={accountingConfirmation?.throughMonth ?? null}
+                defaultMonth={adjustedThrough?.key ?? previousMonthTarget.key}
+                maxMonth={previousMonthTarget.key}
+              />
+              <RevenueTargetForm term={currentTerm} currentAnnual={currentAnnualRevenueTarget} />
+            </div>
           }
         />
         <OverviewLinks links={[{ tab: "performance", label: "業績・採算を見る（売上総利益・利益率・月次表）" }]} />

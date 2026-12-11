@@ -35,4 +35,17 @@ describe("経営サマリーの行", () => {
     const rows = buildManagementSummaryRows({ actualThrough: null, currentMonth: targetMonth(term, 10), lookup, plForecastUnavailableReason: "x" });
     expect(rows.map((r) => r.kind)).toEqual(["forecast", "forecast"]);
   });
+
+  it("売上高累計の対目標: 年間の売上目標を月割りにして期首からの月数を掛けた目標との差。予測が未計算なら対目標も未計算", () => {
+    // 目標なし(未設定)なら対目標を出さない
+    const none = buildManagementSummaryRows({ actualThrough: targetMonth(term, 10), currentMonth: targetMonth(term, 11), lookup, plForecastUnavailableReason: "未計算" });
+    expect(none.map((r) => [r.revenueTarget, r.revenueVsTarget])).toEqual([[null, null], [null, null], [null, null]]);
+    // 年間目標(架空) 100,000 → 1か月分 8,333、2か月分 16,667(四捨五入)
+    const rows = buildManagementSummaryRows({ actualThrough: targetMonth(term, 10), currentMonth: targetMonth(term, 11), lookup, plForecastUnavailableReason: "未計算", annualRevenueTarget: 100_000 });
+    expect(rows.map((r) => [r.monthsFromStart, r.revenueTarget, r.revenueVsTarget])).toEqual([
+      [1, 8_333, 1_000 - 8_333],
+      [2, 16_667, 3_000 - 16_667],
+      [3, 25_000, null],
+    ]);
+  });
 });

@@ -222,7 +222,10 @@ function ReserveMonthFormula({ row }: { row: FundComparisonRow }) {
       <span className="font-medium text-[var(--text-primary)]">{`${m}月末（${rm.kind}）`}</span>
       {depositLines}
       <span>{`消費税の準備額 ${yenOrNone(t.amount)} ＝ ${taxTerms.join(" ")}`}</span>
-      <span>{`賞与の準備額 ${yenOrNone(b.amount)} ＝ 見込額 ${yen(b.estimate)} × ${b.elapsedMonths}/${b.spanMonths}か月`}</span>
+      <span>{`賞与の準備額 ${yenOrNone(b.amount)} ＝ 見込額 ${yen(b.estimate)} × ${b.elapsedMonths}/${b.spanMonths}か月${b.unpaidAfterPayment ? ` ＋ 支給後の未納付分 ${yen(b.unpaidAfterPayment.amount)}` : ""}`}</span>
+      {b.unpaidAfterPayment && (
+        <span className="text-xs text-[var(--text-muted)]">{`支給後の未納付分（月末より後に払う。月末の残高には未控除）：${b.unpaidAfterPayment.items.map((i) => `${i.label} ${yen(i.amount)}（${i.payDate}）`).join("・")}`}</span>
+      )}
       {b.parts && <span className="text-xs text-[var(--text-muted)]">{`見込額（${b.parts.status}）：${b.parts.basis}`}</span>}
       {rm.corporateTax && <span>{`法人税等の準備額 ${yenOrNone(rm.corporateTax.amount)}（${rm.corporateTax.status}）`}</span>}
       {rm.corporateTax && <span className="text-xs text-[var(--text-muted)]">{rm.corporateTax.basis}</span>}

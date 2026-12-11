@@ -114,7 +114,16 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
   const span = monthsBetween(accrualFrom, accrualTo);
   const bonusPart = (month: string) => {
     const elapsed = month >= plan.nextMonth || month < accrualFrom ? 0 : monthsBetween(accrualFrom, month);
-    return { estimate: bonusEstimate, elapsedMonths: elapsed, spanMonths: span, amount: span > 0 ? Math.floor((bonusEstimate * elapsed) / span) : 0, parts: bonusParts };
+    const accrued = span > 0 ? Math.floor((bonusEstimate * elapsed) / span) : 0;
+    const unpaid = bonusUnpaidAfterPayment(inp, schedule, month);
+    return {
+      estimate: bonusEstimate,
+      elapsedMonths: elapsed,
+      spanMonths: span,
+      amount: accrued + unpaid.amount,
+      parts: bonusParts,
+      ...(unpaid.items.length > 0 ? { unpaidAfterPayment: unpaid } : {}),
+    };
   };
 
   const months: ReferenceMonthEndReserveMonth[] = actualMonths.map((month) => {
@@ -124,7 +133,7 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
     const t = { payable: b.payable, received: b.received, paid: b.paid, interimPaid, assumedMonths: 0, assumedMonthly: 0, amount: 0 };
     t.amount = Math.max(0, t.payable + t.received - t.paid - t.interimPaid);
     const bonus = bonusPart(month);
-    const corporateTax = corporateReserve(inp, month, month, 0);
+    const corporateTax = corporateReserve(inp, month, month, 0, false);
     return { month, kind: "実績", shortTermBorrowing: b.shortTermBorrowing, shortTermBorrowingByBank: b.byBank, overdraftOnly: b.overdraftOnly, consumptionTax: t, bonus, corporateTax, reserveTotal: t.amount + bonus.amount + corporateTax.amount };
   });
   const cur = bsValues(inp.reserve.trialBsByMonth[M]);
@@ -137,10 +146,12 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
     (schedule?.items ?? [])
       .filter((i) => i.kind === kind && i.inForecastMonth === M && i.amount !== null && i.amount > 0 && i.amountStatus !== "支払済み" && i.amountStatus !== "登録済み" && i.payDate.startsWith(M))
       .reduce((s2, i) => s2 + (i.amount as number), 0);
-  const ft = { payable: lc.payable, received: lc.received, paid: lc.paid, interimPaid: lc.interimPaid + paidAhead + placedInM("消費税"), assumedMonths: nAhead, assumedMonthly: monthlyTax, amount: 0 };
+  // 直近の締まった月末の未払消費税等のうち、予測の月に払う(払った)分。予測の残高で控除されるため準備額から引く(2026-12-11 最終確認)
+  const finalInM = Math.min(Math.max(0, lc.payable), settledOrPlacedIn(inp.reserve.consumptionTaxPayableDeals, "未払消費税等", lastDayOfMonth(lastClosed), lastDayOfMonth(M)));
+  const ft = { payable: lc.payable, received: lc.received, paid: lc.paid, interimPaid: lc.interimPaid + paidAhead + placedInM("消費税") + finalInM, assumedMonths: nAhead, assumedMonthly: monthlyTax, amount: 0 };
   ft.amount = Math.max(0, lc.payable + lc.received - lc.paid - ft.interimPaid + monthlyTax * nAhead);
   const fbonus = bonusPart(M);
-  const fcorp = corporateReserve(inp, M, lastClosed, placedInM("法人税等"));
+  const fcorp = corporateReserve(inp, M, lastClosed, placedInM("法人税等"), true);
   months.push({ month: M, kind: "予測", shortTermBorrowing: cur.shortTermBorrowing, shortTermBorrowingByBank: cur.byBank, overdraftOnly: cur.overdraftOnly, consumptionTax: ft, bonus: fbonus, corporateTax: fcorp, reserveTotal: ft.amount + fbonus.amount + fcorp.amount });
 
   const nextLabel = `${Number(plan.nextMonth.slice(5, 7))}月`;
@@ -323,7 +334,7 @@ function perCapitaAnnual(inp: RfInputs, fy: number): number {
  * 法人税等の準備額(2026-12-11 Phase 6): 前期分の未払(未払法人税等の月末残高)＋当期の均等割(経過月数分)＋所得にかかる税の概算−当期の中間納付。
  * 所得にかかる税は、期首〜締まった月末の税引前損益から繰越欠損金の目安を引き、法定の標準税率で概算する(corporateTax.ts)
  */
-function corporateReserve(inp: RfInputs, month: string, incomeMonth: string, placedInForecast: number): ReferenceCorporateTaxReserve {
+function corporateReserve(inp: RfInputs, month: string, incomeMonth: string, placedInForecast: number, forecast: boolean): ReferenceCorporateTaxReserve {
   const fy = fiscalYearOf(month);
   const fyStart = `${fy}-09`;
   const elapsed = Math.max(0, monthsBetween(fyStart, month));
@@ -342,18 +353,74 @@ function corporateReserve(inp: RfInputs, month: string, incomeMonth: string, pla
   const cf = lossCarryforward(inp.reserve.priorPreTaxIncomes ?? {});
   const incomeMonths = incM ? monthsBetween(fyStart, incM) : 0;
   const est = preTax !== null ? estimateIncomeTax(preTax - cf.amount, incomeMonths) : null;
-  const interimRegistered = inp.reserve.provisionalTaxDeals
-    .filter((d) => d.issueDate >= `${fy}-09-01` && d.issueDate <= lastDayOfMonth(month))
-    .flatMap((d) => d.details.filter((x) => x.accountName === "仮払税金" && /法人|住民税|事業税/.test(x.description)))
-    .reduce((s, x) => s + x.amount, 0);
+  // 当期の中間納付: 月末までに支払った分(予測の月は、予測に置く登録済みの未決済の分も)。登録だけで未払いの分は引かない(控除漏れを防ぐ)
+  const end = lastDayOfMonth(month);
+  const fyStartDate = `${fy}-09-01`;
+  let interimRegistered = 0;
+  for (const d of inp.reserve.provisionalTaxDeals) {
+    if (d.issueDate < fyStartDate || d.issueDate > end) continue;
+    const tax = d.details.filter((x) => x.accountName === "仮払税金" && /法人|住民税|事業税/.test(x.description)).reduce((s, x) => s + x.amount, 0);
+    if (tax <= 0) continue;
+    const paid = d.payments.filter((p) => p.date <= end).reduce((s, p) => s + p.amount, 0);
+    const placed = forecast && d.dueAmount > 0 && !!d.dueDate && d.dueDate <= end ? d.dueAmount : 0;
+    interimRegistered += Math.min(tax, paid + placed);
+  }
+  // 前期分の未払法人税等のうち、予測に置く登録済みの未決済の分(期日が予測の月の中)は予測の残高で控除されるため引く。
+  // 予測の月の残高(取得時点の試算表)は、もう払った分を反映済みなので、支払済みの分は引かない
+  const payableSettled = forecast ? Math.min(Math.max(0, payable), settledOrPlacedIn(inp.corporateTax?.payableDeals ?? [], "未払法人税等", end, end)) : 0;
   const interimPaid = interimRegistered + placedInForecast;
   const incomeTax = est?.total ?? 0;
-  const amount = Math.max(0, payable + pcAccrued + incomeTax - interimPaid);
+  // 期末月(8月)に未払法人税等があれば、決算で当期分の税額を計上済み(中間納付も差し引き済み)。概算・均等割を重ねて足さない
+  const closingBooked = month.endsWith("-08") && payable > 0;
+  const amount = closingBooked ? Math.max(0, payable - payableSettled) : Math.max(0, payable - payableSettled + pcAccrued + incomeTax - interimPaid);
   const status: ReferenceCorporateTaxReserve["status"] = preTax === null && elapsed > 0 ? "金額未確定" : "推計";
   const cfText = cf.amount > 0 ? `繰越欠損金の目安${yen(cf.amount)}（${cf.fromYears.join("・")}年に始まる期の税引前損失の累計。会計の値で税務の所得とは一致しない${cf.unknownBefore ? `。${cf.unknownBefore}年以前の期はfreeeに無く不明` : ""}）` : `繰越欠損金の目安なし${cf.unknownBefore ? `（${cf.unknownBefore}年以前の期はfreeeに無く不明）` : ""}`;
-  const basis =
-    preTax === null
+  const basis = closingBooked
+    ? `期末（${month}）の未払法人税等${yen(payable)}は決算で計上した当期の税額（中間納付を差し引き済み）のため、その額を準備額とする（概算・均等割は重ねて足さない）`
+    : (payableSettled > 0 ? `前期分の未払法人税等のうち予測の月に払う${yen(payableSettled)}は予測の残高で控除されるため除く。` : "") +
+      (preTax === null
       ? `当期に経理の月末調整（仕掛品の月末評価）が済んだ月が無い、または税引前損益を取得できないため、所得にかかる税は含めていない（金額未確定）。均等割${yen(pcAnnual)}×${elapsed}/12か月＋未払法人税等${yen(payable)}`
-      : `未払法人税等${yen(payable)}＋均等割${yen(pcAnnual)}×${elapsed}/12か月＋所得にかかる税の概算${yen(incomeTax)}（経理の月末調整が済んだ${incM}末までの税引前損益${yen(preTax)}−${cfText}＝課税所得の目安${yen(est?.taxable ?? 0)}に法定の標準税率（中小法人。法人税15%/23.2%・地方法人税・住民税法人税割7%・事業税・特別法人事業税）。別表の調整・税額控除・超過課税は含まない）−当期の中間納付${yen(interimPaid)}`;
-  return { payable, perCapitaAnnual: pcAnnual, perCapitaAccrued: pcAccrued, preTaxIncome: preTax, preTaxIncomeMonth: incM, lossCarryforward: cf.amount, incomeTax, interimPaid, elapsedMonths: elapsed, amount, status, basis };
+      : `未払法人税等${yen(payable)}＋均等割${yen(pcAnnual)}×${elapsed}/12か月＋所得にかかる税の概算${yen(incomeTax)}（経理の月末調整が済んだ${incM}末までの税引前損益${yen(preTax)}−${cfText}＝課税所得の目安${yen(est?.taxable ?? 0)}に法定の標準税率（中小法人。法人税15%/23.2%・地方法人税・住民税法人税割7%・事業税・特別法人事業税）。別表の調整・税額控除・超過課税は含まない）−当期の中間納付${yen(interimPaid)}`);
+  return { payable, ...(payableSettled > 0 ? { payableSettledInForecast: payableSettled } : {}), ...(closingBooked ? { closingBooked: true } : {}), perCapitaAnnual: pcAnnual, perCapitaAccrued: pcAccrued, preTaxIncome: preTax, preTaxIncomeMonth: incM, lossCarryforward: cf.amount, incomeTax, interimPaid, elapsedMonths: elapsed, amount, status, basis };
+}
+
+/**
+ * 未払の税(未払消費税等・未払法人税等)の取引のうち、after より後〜end に支払った分と、予測に置く登録済みの未決済の分(期日が end 以前)。
+ * 予測の残高で控除される額(準備額から引く)。2026-12-11 最終確認
+ */
+function settledOrPlacedIn(deals: RfInputs["expenseDeals"], account: string, after: string, end: string): number {
+  let s = 0;
+  for (const d of deals) {
+    const tax = d.details.filter((x) => x.accountName === account).reduce((a, x) => a + x.amount, 0);
+    if (tax <= 0) continue;
+    const paid = d.payments.filter((p) => p.date > after && p.date <= end).reduce((a, p) => a + p.amount, 0);
+    const placed = d.dueAmount > 0 && !!d.dueDate && d.dueDate <= end ? d.dueAmount : 0;
+    s += Math.min(tax, paid + placed);
+  }
+  return s;
+}
+
+/**
+ * 賞与の支給後、月末に未納付の源泉所得税・社会保険料(本人負担＋会社負担)。2026-12-11 最終確認。
+ * 支給後は積立(見込額)が0円になるが、預り分・会社負担はまだ払っていないため、支払日が月末より後のものを準備額に残す
+ * (月末の残高にはまだ控除されていない)。予測の月の中に払うものは予測の残高で控除されるため含めない
+ */
+function bonusUnpaidAfterPayment(
+  inp: RfInputs,
+  schedule: PaymentScheduleResult | undefined,
+  month: string
+): { amount: number; items: { id: string; label: string; payDate: string; amount: number; status: string }[] } {
+  const end = lastDayOfMonth(month);
+  const items: { id: string; label: string; payDate: string; amount: number; status: string }[] = [];
+  for (const i of schedule?.items ?? []) {
+    const m = i.id.match(/^bonus(Withholding|SocialInsurance)-(\d{4}-\d{2})$/);
+    if (!m || i.amount === null || i.amount <= 0) continue;
+    const bm = m[2];
+    if (bm > month) continue;
+    const netPaid = (schedule?.items ?? []).find((x) => x.id === `bonusNet-${bm}`)?.payDate ?? inp.bonusHistory[bm]?.payDate ?? null;
+    if (!netPaid || netPaid > end) continue;
+    if (i.payDate <= end) continue;
+    items.push({ id: i.id, label: i.label, payDate: i.payDate, amount: i.amount, status: i.amountStatus });
+  }
+  return { amount: items.reduce((s, x) => s + x.amount, 0), items };
 }

@@ -201,6 +201,61 @@ describe("準備額(computeReserves) Phase 6", () => {
   });
 });
 
+describe("準備額の二重計上・控除漏れの確認(2026-12-11 最終確認)", () => {
+  it("期末月(8月)に未払法人税等があれば決算の当期分とみなし、概算・均等割を重ねて足さない", () => {
+    const inp = reserveInputs();
+    inp.bankSyncedThrough = "2026-09-15";
+    inp.reserve.trialBsByMonth = { "2026-08": [{ accountName: "未払法人税等", categoryName: "流動負債", closing: 500_000, items: [] }], "2026-09": [] };
+    inp.reserve.preTaxIncomeByMonth = { "2026-08": 10_000_000 };
+    inp.reserve.wipValuedByMonth = { "2026-08": true };
+    const aug = computeReserves(inp).monthEndReserve.months.find((m) => m.month === "2026-08")!.corporateTax!;
+    expect(aug.closingBooked).toBe(true);
+    expect(aug.amount).toBe(500_000);
+  });
+
+  it("法人税等の中間納付は、月末までに支払った分だけ引く(登録だけで未払いの分は引かない)", () => {
+    const inp = reserveInputs();
+    const interim = deal({ issueDate: "2026-10-20", dueDate: "2026-12-28", amount: 400_000, dueAmount: 400_000, details: [{ accountName: "仮払税金", amount: 400_000, description: "法人税中間納付" }], payments: [] });
+    inp.reserve.provisionalTaxDeals.push(interim);
+    const oct = () => computeReserves(inp).monthEndReserve.months.find((m) => m.month === "2026-10")!.corporateTax!;
+    expect(oct().interimPaid).toBe(0);
+    interim.payments = [{ date: "2026-10-30", amount: 400_000, walletableType: "bank_account", walletableId: 1 }];
+    interim.dueAmount = 0;
+    expect(oct().interimPaid).toBe(400_000);
+  });
+
+  it("予測の月: 前期分の未払法人税等・未払消費税等のうち、予測に置く登録済みの未決済の支払は準備額から除く", () => {
+    const inp = reserveInputs();
+    inp.reserve.trialBsByMonth["2026-11"] = [{ accountName: "未払法人税等", categoryName: "流動負債", closing: 70_000, items: [] }];
+    const before = computeReserves(inp).monthEndReserve.months.at(-1)!.corporateTax!;
+    inp.corporateTax!.payableDeals.push(deal({ issueDate: "2026-08-31", dueDate: "2026-11-30", amount: 70_000, dueAmount: 70_000, details: [{ accountName: "未払法人税等", amount: 70_000, description: "前期 確定" }] }));
+    const after = computeReserves(inp).monthEndReserve.months.at(-1)!.corporateTax!;
+    expect(after.payableSettledInForecast).toBe(70_000);
+    expect(before.amount - after.amount).toBe(70_000);
+
+    inp.reserve.trialBsByMonth["2026-10"] = [{ accountName: "未払消費税等", categoryName: "流動負債", closing: 300_000, items: [] }];
+    const ctBefore = computeReserves(inp).monthEndReserve.months.at(-1)!.consumptionTax;
+    inp.reserve.consumptionTaxPayableDeals.push(deal({ issueDate: "2026-08-31", dueDate: "2026-11-30", amount: 300_000, dueAmount: 300_000, details: [{ accountName: "未払消費税等", amount: 300_000, description: "確定" }] }));
+    const ctAfter = computeReserves(inp).monthEndReserve.months.at(-1)!.consumptionTax;
+    expect(ctAfter.interimPaid - ctBefore.interimPaid).toBe(300_000);
+  });
+
+  it("賞与の支給後: 月末に未納付の源泉所得税・社会保険料を準備額に残し、予測の月の中に払う分は残さない", () => {
+    const inp = inputs("2026-12-20");
+    inp.bonusHistory = { "2025-12": { payDate: "2025-12-10", gross: 1_800_000, deductions: 400_000, net: 1_400_000 }, "2026-07": { payDate: "2026-07-10", gross: 2_000_000, deductions: 510_000, net: 1_490_000 } };
+    const sched = computePaymentSchedule(inp, { base: "2026-12-20", windowEnd: "2027-01-31", payrollOffset: 0, bankOut: [] });
+    const dec = computeReserves(inp, sched).monthEndReserve.months.at(-1)!;
+    const after = dec.bonus.unpaidAfterPayment!;
+    const expected = sched.items.filter((i) => /^bonus(Withholding|SocialInsurance)-2026-12$/.test(i.id) && i.amount !== null && i.payDate > "2026-12-31");
+    expect(expected.length).toBeGreaterThan(0);
+    expect(after.items.map((i) => i.id).sort()).toEqual(expected.map((i) => i.id).sort());
+    expect(after.amount).toBe(expected.reduce((s, i) => s + (i.amount as number), 0));
+    expect(dec.bonus.elapsedMonths).toBe(0); // 積立は支給で0円
+    expect(dec.bonus.amount).toBe(after.amount);
+    expect(dec.reserveTotal).toBe(dec.consumptionTax.amount + dec.bonus.amount + (dec.corporateTax?.amount ?? 0));
+  });
+});
+
 describe("答え合わせ(reserveReconciliation)", () => {
   it("賞与の差を人数・1人あたり基本給・支給月数(経営判断)・会社負担・残りに分け、合計は差と一致する", () => {
     const f = bonusFactors({ gross: 2_000_000, employerSocial: 300_000, months: 1, base: 2_000_000, count: 10 }, { gross: 2_750_000, employerSocial: 330_000, base: 2_200_000, count: 11 });

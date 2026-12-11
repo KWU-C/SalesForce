@@ -187,6 +187,8 @@ export interface ReferenceMonthEndReserveMonth {
     amount: number;
     /** 見込額の内訳(2026-12-11 Phase 6〜。それより前の記録には無い。見込額＝総支給の見込み＋会社負担の社会保険料) */
     parts?: ReferenceBonusEstimateParts;
+    /** 支給後、月末に未納付の源泉所得税・社会保険料(準備額 amount に含む。2026-12-11 最終確認〜) */
+    unpaidAfterPayment?: { amount: number; items: { id: string; label: string; payDate: string; amount: number; status: string }[] };
   };
   /** 法人税等の準備額(2026-12-11 Phase 6〜。それより前の記録には無く、合計にも入っていない) */
   corporateTax?: ReferenceCorporateTaxReserve;
@@ -222,6 +224,10 @@ export interface ReferenceBonusEstimateParts {
 export interface ReferenceCorporateTaxReserve {
   /** 未払法人税等の月末残高(前期分の未納付) */
   payable: number;
+  /** 予測の月に払う(払った)前期分の未払法人税等(予測の残高で控除されるため準備額から除く) */
+  payableSettledInForecast?: number;
+  /** 期末月で、決算の当期分の税額が未払法人税等に計上済み(概算は足さない) */
+  closingBooked?: boolean;
   /** 均等割の年額(前期の確定納付から)と経過月数分 */
   perCapitaAnnual: number;
   perCapitaAccrued: number;

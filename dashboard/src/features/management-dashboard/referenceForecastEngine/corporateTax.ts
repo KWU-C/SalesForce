@@ -59,7 +59,7 @@ export function estimateIncomeTax(taxable: number, months: number): IncomeTaxEst
 
 /**
  * 繰越欠損金の目安: 過去の期の税引前損益(会計の値)を古い順に積み上げ、利益で使った残り。
- * 会計の損益と税務の所得は一致しないため目安。取得できない期があれば、その前の分は分からない(unknownBefore に記録)
+ * 会計の損益と税務の所得は一致しないため目安。取得できない期(0円ちょうども含む)があれば、その前の分は分からない(unknownBefore に記録)
  */
 export function lossCarryforward(priorPreTaxIncomes: Record<string, number | null>): { amount: number; fromYears: string[]; unknownBefore: string | null } {
   const years = Object.keys(priorPreTaxIncomes).sort();
@@ -68,7 +68,8 @@ export function lossCarryforward(priorPreTaxIncomes: Record<string, number | nul
   let unknownBefore: string | null = null;
   for (const y of years) {
     const v = priorPreTaxIncomes[y];
-    if (v === null || v === undefined) {
+    // 0円ちょうどは、freeeにその期の仕訳が無い(freee導入前)ことが多いため不明として扱う
+    if (v === null || v === undefined || v === 0) {
       unknownBefore = y;
       cf = 0;
       from.length = 0;

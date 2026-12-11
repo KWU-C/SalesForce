@@ -119,6 +119,7 @@ describe("法人税等の概算(corporateTax)", () => {
     expect(lossCarryforward({ "2022": -300_000, "2023": 100_000, "2024": -50_000 })).toEqual({ amount: 250_000, fromYears: ["2022", "2024"], unknownBefore: null });
     expect(lossCarryforward({ "2021": -900_000, "2022": null, "2023": -10_000 })).toEqual({ amount: 10_000, fromYears: ["2023"], unknownBefore: "2022" });
     expect(lossCarryforward({ "2023": -10_000, "2024": 50_000 }).amount).toBe(0);
+    expect(lossCarryforward({ "2024": 0, "2025": -80_000 })).toEqual({ amount: 80_000, fromYears: ["2025"], unknownBefore: "2024" }); // 仕訳の無い期
   });
 });
 

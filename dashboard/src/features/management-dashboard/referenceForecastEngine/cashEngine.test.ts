@@ -267,6 +267,21 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     expect(adj.byCase.standard["mid_2026-12"]).toMatchObject({ registered: 0 });
   });
 
+  it("基準日より後に決済済みの登録済みの賞与は「登録済み・決済済み」とし、未決済の支払とは表示しない", () => {
+    const inp = inputs();
+    inp.bonus = { "2026-12": { count: 10, fixed: 10, gross: 2_000_000, deductions: 510_000, net: 1_490_000, payDate: "2026-12-10", incomeTax: 200_000, socialEmployee: 300_000, employmentInsurance: 10_000 } };
+    inp.expenseDeals.push(
+      deal({ type: "expense", amount: 1_490_000, issueDate: "2026-12-07", dueDate: "2026-12-10", payments: [{ date: "2026-12-07", amount: 1_490_000, walletableType: "bank_account", walletableId: CHECKING }], details: [{ accountName: "[製]賞与", amount: 2_000_000, description: "" }, { accountName: "預り金", amount: -510_000, description: "" }] })
+    );
+    const o = computeCash(inp, []);
+    expect(o.paymentSchedule.items.find((i) => i.id === "bonusNet-2026-12")).toMatchObject({
+      amountStatus: "登録済み",
+      dateStatus: "実績",
+      payDate: "2026-12-07",
+      forecastNote: "登録済み・決済済みの支払。予測基準日より後の実績として反映",
+    });
+  });
+
   it("カード引落し(カードへの振替)は定例の推計に含め、基準日より後に処理済みの振替は振替日に置いて推計と重ねない", () => {
     const CARD = 20;
     const withCard = () => {

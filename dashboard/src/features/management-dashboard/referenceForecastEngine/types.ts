@@ -45,7 +45,12 @@ export interface RfInputs {
   /** 銀行明細の最終同期日(連携口座の明細がある最後の日)。予測の基準日とは別に表示する */
   bankStatementsThrough?: string;
   /** 未処理の銀行明細(最も古い日・件数)。無ければ null */
-  unprocessedBank?: { firstDate: string; count: number } | null;
+  unprocessedBank?: {
+    firstDate: string;
+    count: number;
+    /** 未処理のうち積金・定期の満期・解約とみられる入金(2026-12-11)。予測は補正せず注記する */
+    timeDepositInflows?: { date: string; amount: number; description: string }[];
+  } | null;
   /** 口座ごとのfreeeの最終更新日の範囲(表示用) */
   walletableUpdateRange: { min: string | null; max: string | null };
   /** 基準日の口座残高(freeeの試算表、現金・預金の科目) */

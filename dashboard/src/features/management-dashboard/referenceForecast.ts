@@ -20,7 +20,7 @@ export interface ReferenceCashMonth {
   start: number;
   end: number;
   minEndOfDay: { date: string | null; amount: number };
-  /** 同じ日に出金が入金より先に起きた場合の最低(参考) */
+  /** 支払先行を仮定した参考最低残高: 同じ日の出金がすべて入金より先に起きたと仮定した最低(参考。実際の順序は未確認) */
   minIntraday: number;
   byBasis: Record<string, number>;
   byCategory: Record<string, number>;
@@ -107,7 +107,12 @@ export interface ReferenceForecastRecord {
    */
   bankSyncedThrough?: string;
   /** 未処理の銀行明細(基準日を決めたとき。最も古い日・件数)。無ければ null(2026-12-10) */
-  unprocessedBank?: { firstDate: string; count: number } | null;
+  unprocessedBank?: {
+    firstDate: string;
+    count: number;
+    /** 未処理のうち積金・定期の満期・解約とみられる入金(2026-12-11)。予測は補正せず注記する */
+    timeDepositInflows?: { date: string; amount: number; description: string }[];
+  } | null;
   /** freeeの口座の最終更新日の範囲(銀行口座) */
   walletableUpdateRange?: { min: string | null; max: string | null };
   /** 準備額・支払見込額を計算した日時 */
@@ -262,10 +267,10 @@ export function isReferenceForecastEnabled(databaseId: string = resolveFirestore
 const REFERENCE_FORECAST_DEV_DATABASE_ID = "dashboard-dev";
 
 /**
- * 参考予測の計算方法の版(2026-11-19、2026-12-10 人件費・納税の支払予定を追加)。資金予測・入金照合・準備額・支払見込額の計算方法を変えたら上げる。
+ * 参考予測の計算方法の版(2026-11-19、2026-12-10 人件費・納税の支払予定を追加、2026-12-11 支払日が推計の支払予定を「推計・仮定」に区分・未処理の積金満期を記録)。資金予測・入金照合・準備額・支払見込額の計算方法を変えたら上げる。
  * 来月の予実照合で、どの方法で計算した記録かを確かめるために記録に保存する
  */
-export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-12-10";
+export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-12-11";
 
 /** 保存前の検査。形が崩れた記録・金額でない値・取引先名らしき項目を持つ記録は保存しない */
 export function validateReferenceForecastRecord(value: unknown): string[] {
@@ -338,4 +343,21 @@ export function formatYenDelta(amount: number): string {
 export function formatMonthDay(date: string | null): string {
   if (!date) return "—";
   return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+}
+
+/**
+ * 未処理の積金・定期の満期入金の注記(2026-12-11 ユーザー指示)。予測は補正しない。
+ * 経理がfreeeで定期預金からの振替として登録した後、再計算すると解消する運用。
+ */
+export function unprocessedTimeDepositNote(record: Pick<ReferenceForecastRecord, "unprocessedBank" | "baseDate">): string | null {
+  const xs = record.unprocessedBank?.timeDepositInflows ?? [];
+  if (xs.length === 0) return null;
+  const total = xs.reduce((s, x) => s + x.amount, 0);
+  const list = xs.map((x) => `${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8, 10))} ${x.amount.toLocaleString("ja-JP")}円`).join("・");
+  return (
+    `積金・定期の満期とみられる入金（${list}、計${total.toLocaleString("ja-JP")}円）がfreeeで未処理です。` +
+    `予測の起点（${record.baseDate}）にも日別予測にも入っていないため、当座・普通預金の予測はこの額だけ少なく、` +
+    `定期預金の予測（起点の定期＋積立）は満期分が減っておらずこの額だけ多い見込みです（預金合計は変わりません）。` +
+    "経理で定期預金からの振替として登録された後、再計算すると解消します"
+  );
 }

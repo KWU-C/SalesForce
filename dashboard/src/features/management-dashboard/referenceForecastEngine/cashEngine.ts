@@ -626,8 +626,11 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       const date = k === "慎重" ? (it.cautiousPayDate ?? it.payDate) : it.payDate;
       if (date <= BASE || !inWin(date)) continue;
       const amount = k === "慎重" ? (it.cautiousAmount ?? it.amount) : it.amount;
-      const group = it.amountStatus === "推計" ? "推計・仮定" : "登録済み";
-      ev(date, -amount, it.category, group, `${it.amountStatus === "推計" ? "推計" : it.amountStatus}(${it.label}・${it.targetPeriod}。${it.source}${k === "慎重" && amount !== it.amount ? "。慎重は＋10%" : ""})`);
+      // 金額が明細等で分かっても、支払日が推計なら確定・登録済みとは扱わない(2026-12-11 ユーザー指示)
+      const dateFixed = it.dateStatus !== "推計";
+      const group = it.amountStatus !== "推計" && dateFixed ? "登録済み" : "推計・仮定";
+      const statusText = it.amountStatus === "推計" ? "推計" : dateFixed ? it.amountStatus : `金額${it.amountStatus}・支払日推計`;
+      ev(date, -amount, it.category, group, `${statusText}(${it.label}・${it.targetPeriod}。${it.source}${k === "慎重" && amount !== it.amount ? "。慎重は＋10%" : ""})`);
     }
 
     // 定例の出金
@@ -882,7 +885,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       "ケースの違いは、確認した条件を置き換えた比較であり、未把握の支出や入金の遅れを含む予測誤差の範囲ではない",
       "定例の出金は過去3か月の銀行明細の型から置いたもので、その月だけの支払（税の納付など）は含まない。賞与・消費税・法人税等・労働保険は支払予定として別に置く（金額未確定のものは含まない）",
       "同じ取引先・同じ月に同額の案件が複数あるとき、どのfreee取引と対応するかは件数で割り当てている（判定の合計額は変わらない）",
-      "日末残高は同じ日の入金と出金の順序に依存しない。同じ日に出金が先に起きた場合の最低は詳細の数値を参照",
+      "日末残高は同じ日の入金と出金の順序に依存しない。同じ日の出金がすべて入金より先に起きたと仮定した最低は「支払先行を仮定した参考最低残高」として詳細に示す（実際の入出金の順序は確認していない）",
       "PDF（経理報告・資金繰り表）の数値は計算に使っていない",
     ],
   };

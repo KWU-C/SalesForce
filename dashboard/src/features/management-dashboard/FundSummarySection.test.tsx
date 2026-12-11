@@ -150,7 +150,10 @@ describe("人件費・納税の支払予定(2026-12-10)", () => {
     expect(within(inTable).getByText("期間内の推計")).toBeTruthy();
     expect(within(inTable).getByText("推計（暫定）")).toBeTruthy();
     expect(within(laterTable).getByText("期間外の確定")).toBeTruthy();
-    expect(within(laterTable).getByText("確定")).toBeTruthy();
+    // 金額は確定でも、支払日が推計なら支払日の欄は暫定(金額と支払日の確認状況を分ける。2026-12-11)
+    expect(within(laterTable).getByText("確定（明細・通知）")).toBeTruthy();
+    expect(within(laterTable).getAllByText("推計（予定日は未確定）（暫定）")).toHaveLength(2);
+    expect(within(inTable).getByText("推計（予定日は未確定）（暫定）")).toBeTruthy();
     expect(within(laterTable).getByText("金額未確定")).toBeTruthy();
     expect(within(laterTable).getByText("金額未確定（暫定）")).toBeTruthy();
     expect(within(laterTable).queryByText("0")).toBeNull();

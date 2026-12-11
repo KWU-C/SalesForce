@@ -51,7 +51,10 @@ export class ReferenceForecastInputError extends Error {
  * 予測からも落とさないため。未処理の明細を起点に自動で足すことはしない。基準日が最終同期日の前月より前になるときは
  * 決められないとして止める(新しい記録は保存せず、前の記録を使う)
  */
-export function determineForecastBase(walletTxns: { walletableType: string; date: string; status: number }[], today: string) {
+export function determineForecastBase(
+  walletTxns: { walletableType: string; date: string; status: number; entrySide?: string; amount?: number; description?: string }[],
+  today: string
+) {
   const bankDates = walletTxns.filter((t) => t.walletableType === "bank_account" && t.date <= today).map((t) => t.date);
   if (bankDates.length === 0) throw new ReferenceForecastInputError("銀行明細がありません");
   const statementsThrough = bankDates.sort().at(-1) as string;
@@ -63,7 +66,13 @@ export function determineForecastBase(walletTxns: { walletableType: string; date
       `未処理の銀行明細が${firstUnprocessed}から残っている（${unprocessed.length}件）ため、予測の基準日を決められません。新しい記録は保存せず、前の記録を使います。freeeで明細を処理してから再計算してください`
     );
   }
-  return { base, statementsThrough, firstUnprocessed, unprocessedCount: unprocessed.length };
+  // 未処理のうち、積金・定期の満期・解約とみられる入金(2026-12-11)。freeeで定期からの振替として登録されるまで、
+  // 当座・普通の起点にも予測にも入らず、定期預金の起点からも減っていない。予測は補正せず注記し、登録後の再計算で解消する
+  const timeDepositInflows = unprocessed
+    .filter((t) => t.entrySide === "income" && /ﾂﾐｷﾝ|ﾃｲｷ|定期|積金|積立/.test(t.description ?? ""))
+    .map((t) => ({ date: t.date, amount: t.amount ?? 0, description: t.description ?? "" }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return { base, statementsThrough, firstUnprocessed, unprocessedCount: unprocessed.length, timeDepositInflows };
 }
 
 export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Promise<RfInputs> {
@@ -80,7 +89,7 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
   const txnFrom = `${addMonths(todayMonth, -13)}-01`;
   const txnTo = lastDayOfMonth(addMonths(todayMonth, 1));
   const walletTxns = await listRfWalletTxns(companyId, txnFrom, txnTo, f);
-  const { base, statementsThrough, firstUnprocessed, unprocessedCount } = determineForecastBase(walletTxns, today);
+  const { base, statementsThrough, firstUnprocessed, unprocessedCount, timeDepositInflows } = determineForecastBase(walletTxns, today);
   const M = ym(base);
   const N = addMonths(M, 1);
   const H = [addMonths(M, -3), addMonths(M, -2), addMonths(M, -1)];
@@ -217,7 +226,7 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
     computedAt,
     bankSyncedThrough: base,
     bankStatementsThrough: statementsThrough,
-    unprocessedBank: firstUnprocessed ? { firstDate: firstUnprocessed, count: unprocessedCount } : null,
+    unprocessedBank: firstUnprocessed ? { firstDate: firstUnprocessed, count: unprocessedCount, timeDepositInflows } : null,
     walletableUpdateRange: { min: bankUpdates[0] ?? null, max: bankUpdates.at(-1) ?? null },
     baseBalances,
     partners,

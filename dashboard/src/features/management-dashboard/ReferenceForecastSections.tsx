@@ -7,6 +7,7 @@ import {
   formatYenInt,
   formatMonthDay,
   MAIN_CASH_CASE_IDS,
+  unprocessedTimeDepositNote,
   type ReferenceCashCase,
   type ReferenceForecastRecord,
 } from "./referenceForecast";
@@ -74,6 +75,7 @@ function RecordCaption({ record }: { record: ReferenceForecastRecord }) {
         <li>{`銀行明細の最終同期日：${t.bankSyncedThrough}${
           record.unprocessedBank ? `（未処理の銀行明細 ${record.unprocessedBank.count}件、最も古いもの ${record.unprocessedBank.firstDate}。その前日を基準日とした）` : ""
         }`}</li>
+        {unprocessedTimeDepositNote(record) && <li className="text-[var(--status-serious)]">{`注記：${unprocessedTimeDepositNote(record)}`}</li>}
         <li>{`予測の計算日時：${formatIsoMinute(t.cashComputedAt)}（${t.mode}、記録 ${record.derivedFrom ?? record.id}）`}</li>
         <li>{`準備額（推計）の計算日時：${t.reserveComputedAt ? formatIsoMinute(t.reserveComputedAt) : "—"}`}</li>
       </ul>
@@ -223,7 +225,7 @@ export function ReferenceCashForecastSection({ record }: { record: ReferenceFore
         <NoteList items={record.notes.limits} />
       </DetailsBox>
 
-      <DetailsBox summary="確認した数値（自社振替・一括振込・給与明細・年末・同日内の最低）">
+      <DetailsBox summary="確認した数値（自社振替・一括振込・給与明細・年末・支払先行を仮定した参考最低残高）">
         <NoteList
           items={[
             `自社振替（基準日の月の1日〜基準日の出金）：振替記録で確認 ${chk.ownTransfers.confirmed ?? 0}件／保留 ${chk.ownTransfers.pending ?? 0}件`,
@@ -245,7 +247,7 @@ export function ReferenceCashForecastSection({ record }: { record: ReferenceFore
                 `${c.label}${missingMark(c)}：${c.months.map((m) => `${monthLabel(m.month)}末 ${formatYenInt(m.end)}・日末最低 ${formatYenInt(m.minEndOfDay.amount)}（${formatMonthDay(m.minEndOfDay.date)}）`).join("／")}`
             ),
             ...mainCases.map(
-              (c) => `${c.label}：同じ日に出金が入金より先に起きた場合の最低 ${c.months.map((m) => `${monthLabel(m.month)} ${formatYenInt(m.minIntraday)}`).join("／")}`
+              (c) => `${c.label}：支払先行を仮定した参考最低残高（同じ日の出金がすべて入金より先に起きたと仮定、当座・普通） ${c.months.map((m) => `${monthLabel(m.month)} ${formatYenInt(m.minIntraday)}`).join("／")}`
             ),
           ]}
         />

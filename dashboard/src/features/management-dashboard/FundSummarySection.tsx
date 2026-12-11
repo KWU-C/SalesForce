@@ -11,7 +11,7 @@ import {
   type FundForecastState,
   type ReserveDeduction,
 } from "./fundSummary";
-import { formatYenInt, formatMonthDay, type ReferenceForecastRecord, type ReferenceScheduledPayment } from "./referenceForecast";
+import { formatYenInt, formatMonthDay, unprocessedTimeDepositNote, type ReferenceForecastRecord, type ReferenceScheduledPayment } from "./referenceForecast";
 
 function monthEndLabel(month: number): string {
   return `${month}月末`;
@@ -171,6 +171,9 @@ export function FundSummarySection({
         <p className="text-sm text-[var(--text-secondary)]">
           準備額は推計です。発生済みで未納付の消費税と、次回賞与の見込額の積立分です（支払見込額とは別の計算）。計算式・根拠・算入していない支払・ケース比較は財務・資金繰りタブにあります。
         </p>
+        {record && unprocessedTimeDepositNote(record) && (
+          <p className="text-sm text-[var(--status-serious)]">{`予測の注記：${unprocessedTimeDepositNote(record)}`}</p>
+        )}
       </div>
     </section>
   );
@@ -283,6 +286,7 @@ export function FundSummaryDetailSection({
                   `${row.target.month}月中の最低残高（日末・当座・普通）：標準 ${formatYenInt(row.standardMin.amount)}（${formatMonthDay(row.standardMin.date)}）` +
                     (row.cautiousMin ? `／慎重 ${formatYenInt(row.cautiousMin.amount)}（${formatMonthDay(row.cautiousMin.date)}）` : ""),
                   "ケースは確認した条件を置き換えた比較で、予測の上限・下限ではありません",
+                  ...(record && unprocessedTimeDepositNote(record) ? [unprocessedTimeDepositNote(record)!] : []),
                 ]
               : ["予測が無いため表示していません"]
           }
@@ -316,10 +320,35 @@ function DeductionFormula({ d }: { d: ReserveDeduction }) {
   );
 }
 
-/** 支払済み・確定(明細・通知・登録済み)以外は「暫定」。月が替わっても確定扱いにせず、翌月以降に実績と照合する(2026-12-10) */
-export function isProvisional(i: ReferenceScheduledPayment): boolean {
+/** 金額: 支払済み・確定(明細・通知)・登録済み以外は「暫定」。月が替わっても確定扱いにせず、翌月以降に実績と照合する(2026-12-10) */
+export function isAmountProvisional(i: ReferenceScheduledPayment): boolean {
   return !(i.amountStatus === "支払済み" || i.amountStatus === "確定" || i.amountStatus === "登録済み");
 }
+
+/**
+ * 支払日: 実績・登録済みの期日以外(推計)は「暫定」。金額が明細から分かっても、予定日が分かるまで確定とは扱わない(2026-12-11 ユーザー指示)
+ */
+export function isDateProvisional(i: ReferenceScheduledPayment): boolean {
+  return i.dateStatus === "推計";
+}
+
+/** 金額・支払日のどちらかが暫定なら、その支払は暫定 */
+export function isProvisional(i: ReferenceScheduledPayment): boolean {
+  return isAmountProvisional(i) || isDateProvisional(i);
+}
+
+const AMOUNT_STATUS_TEXT: Record<ReferenceScheduledPayment["amountStatus"], string> = {
+  支払済み: "支払済み",
+  登録済み: "登録済み（freeeの取引）",
+  確定: "確定（明細・通知）",
+  推計: "推計",
+  金額未確定: "金額未確定",
+};
+const DATE_STATUS_TEXT: Record<ReferenceScheduledPayment["dateStatus"], string> = {
+  実績: "実績（銀行明細・決済日）",
+  登録済み: "登録済みの期日",
+  推計: "推計（予定日は未確定）",
+};
 
 function ScheduleTable({ items, caption }: { items: ReferenceScheduledPayment[]; caption: string }) {
   return (
@@ -331,8 +360,8 @@ function ScheduleTable({ items, caption }: { items: ReferenceScheduledPayment[];
             <th className={thLeft}>項目・対象期間</th>
             <th className={thLeft}>支払日（見込み）</th>
             <th className={th}>金額</th>
-            <th className={thLeft}>金額の確度</th>
-            <th className={thLeft}>時期</th>
+            <th className={thLeft}>金額の確認状況</th>
+            <th className={thLeft}>支払日の確認状況</th>
             <th className={thLeft}>予測への反映</th>
           </tr>
         </thead>
@@ -351,8 +380,8 @@ function ScheduleTable({ items, caption }: { items: ReferenceScheduledPayment[];
                 {i.dateBasis && <span className="mt-0.5 block max-w-xs text-xs leading-relaxed text-[var(--text-muted)]">{`日付の根拠：${i.dateBasis}`}</span>}
               </td>
               <td className={`${td} font-semibold`}>{i.amount === null ? "金額未確定" : yen(i.amount).replace(/円$/, "")}</td>
-              <td className={tdLeft}>{isProvisional(i) ? `${i.amountStatus}（暫定）` : i.amountStatus}</td>
-              <td className={tdLeft}>{i.dateStatus}</td>
+              <td className={`${tdLeft} whitespace-normal`}>{`${AMOUNT_STATUS_TEXT[i.amountStatus]}${isAmountProvisional(i) ? "（暫定）" : ""}`}</td>
+              <td className={`${tdLeft} whitespace-normal`}>{`${DATE_STATUS_TEXT[i.dateStatus]}${isDateProvisional(i) ? "（暫定）" : ""}`}</td>
               <td className={`${tdLeft} whitespace-normal`}>{i.forecastNote}</td>
             </tr>
           ))}
@@ -380,7 +409,7 @@ export function PaymentScheduleSection({ record }: { record: ReferenceForecastRe
       <div className="flex flex-col gap-0.5 text-sm">
         <h3 className="text-sm font-semibold text-[var(--text-primary)]">人件費・納税の支払予定</h3>
         <p className="text-[var(--text-secondary)]">
-          賞与（振込・源泉所得税・社会保険料）・消費税・法人税等・労働保険。予測期間（{months.map(ymLabel).join("・")}）内のものは日別予測に出金として含め、期間外のものは「今後の主な支払予定」に出します。推計・金額未確定は暫定で、月が替わっても確定扱いにせず、翌月にfreeeの実績と照合します。単位：円。
+          賞与（振込・源泉所得税・社会保険料）・消費税・法人税等・労働保険。予測期間（{months.map(ymLabel).join("・")}）内のものは日別予測に出金として含め、期間外のものは「今後の主な支払予定」に出します。金額と支払日の確認状況は別々に示します。金額が推計・未確定のもの、支払日が推計のもの（明細から金額が分かっていても予定日が未確定のもの）は暫定で、月が替わっても確定扱いにせず、翌月にfreeeの実績と照合します。単位：円。
         </p>
       </div>
       <SubHeading>{`予測期間内（${months.map(ymLabel).join("・")}）`}</SubHeading>

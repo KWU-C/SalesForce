@@ -93,7 +93,8 @@ export function computePaymentSchedule(inp: RfInputs, ctx: ScheduleContext): Pay
     else if (item.amount === null) forecastNote = "金額未確定のため予測に含めない";
     else if (item.amount === 0) forecastNote = "納付なしの見込み・要確認（予測に含めない）";
     else if (item.registeredInForecast) {
-      forecastNote = "登録済みの未決済の支払として予測に計上";
+      // 基準日より後に決済済みの登録済みの取引(賞与の振込など)は未決済ではない(2026-12-11 ユーザー指示)
+      forecastNote = item.dateStatus === "実績" ? "登録済み・決済済みの支払。予測基準日より後の実績として反映" : "登録済みの未決済の支払として予測に計上";
       inForecastMonth = item.payDate > base && item.payDate <= windowEnd ? ym(item.payDate) : null;
     } else if (item.payDate <= base) forecastNote = "期日が基準日以前で、銀行明細では未照合（予測に含めない）";
     else if (item.payDate <= windowEnd) {

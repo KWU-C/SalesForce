@@ -108,7 +108,8 @@ describe("人件費・納税の支払予定(12月の基準日。12月賞与は�
 
   it("12月賞与：振込は支払済み、源泉所得税は1月(10日が休日のため1/8)に明細の額、社会保険料は登録済みの額で2/1(期間外)", () => {
     expect(byId(s.items, "bonusNet-2026-12")).toMatchObject({ amountStatus: "支払済み", payDate: "2026-12-07", amount: 1_490_000, inForecastMonth: null });
-    expect(byId(s.items, "bonusWithholding-2026-12")).toMatchObject({ amount: 200_000, amountStatus: "確定", payDate: "2027-01-08", dueDate: "2027-01-12", inForecastMonth: "2027-01" });
+    // 金額は明細で確定、支払日は推計(予定日は未確定)。金額と支払日の確認状況を別に持つ(2026-12-11)
+    expect(byId(s.items, "bonusWithholding-2026-12")).toMatchObject({ amount: 200_000, amountStatus: "確定", dateStatus: "推計", payDate: "2027-01-08", dueDate: "2027-01-12", inForecastMonth: "2027-01" });
     const si = byId(s.items, "bonusSocialInsurance-2026-12");
     expect(si).toMatchObject({ amount: 615_000, amountStatus: "登録済み", payDate: "2027-02-01", inForecastMonth: null, cautiousPayDate: "2027-01-29" });
     expect(si.forecastNote).toContain("予測期間外");

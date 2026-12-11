@@ -8,6 +8,7 @@ import {
   lastBusinessDayOfMonth,
   lastDayOfMonth,
   monthEndNext,
+  isBankHoliday,
   nextBusinessDay,
   previousBusinessDay,
   ym,
@@ -328,6 +329,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     const assigned = ts.map((t) => {
       const day = Number(t.date.slice(8, 10));
       if (day <= 3 && hasLate) return { t, month: addMonths(ym(t.date), -1), day: 31 };
+      // 月の末日(30日の月の30日など)に引き落とされたものは月末の引落しとみなす(2026-12-11 Phase 2。12月に30日へ置き、実際の12/31→翌営業日を外していた)
+      if (!legacy && day >= 28 && t.date === lastDayOfMonth(ym(t.date))) return { t, month: ym(t.date), day: 31 };
       return { t, month: ym(t.date), day };
     });
     for (const bucket of ["early", "late"] as const) {
@@ -351,6 +354,22 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       });
     }
   }
+  /** 定例の出金の支払分類: 過去の出金と同じ日・口座・金額のfreeeの支払の分類(過半数)。無ければ null(カードの引落し・口座振替など) */
+  const lineClassCache = new Map<string, PayClass | null>();
+  const lineClass = (line: RecurringLine): PayClass | null => {
+    const key = `${line.key}|${line.bucket}`;
+    if (lineClassCache.has(key)) return lineClassCache.get(key) ?? null;
+    const cnt = new Map<PayClass, number>();
+    for (const t of line.txns) {
+      const d = inp.expenseDeals.find((x) => x.payments.some((p) => p.date === t.date && p.walletableId === t.walletableId && p.amount === t.amount));
+      if (d) cnt.set(payClass(d), (cnt.get(payClass(d)) ?? 0) + 1);
+    }
+    const top = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0];
+    const c = top && top[1] * 2 > line.txns.length ? top[0] : null;
+    lineClassCache.set(key, c);
+    return c;
+  };
+
   // 定期への積立(振替記録、または摘要が積金・定期の出金)
   const tdOut = BANK_OUT.filter((t) => t.date >= histFrom && t.date <= histTo && (isTimeDepositDesc(t) || (hasTransferRecord(t) && inp.transfers.some((x) => x.date === t.date && x.amount === t.amount && x.fromWalletableId === t.walletableId && isTimeDepositWallet(x.toWalletableId)))));
   const tdByKey = new Map<string, { amount: number; months: Set<string>; days: number[] }>();
@@ -446,6 +465,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     ownTransfers: { confirmed: 0, pending: 0 } as Record<string, number>,
     excludedFromBulk: new Map<string, number>(),
     skippedRecurring: [] as { month: string; label: string; amount: number; reason: string }[],
+    /** 休業日の期日を補正した取引(2026-12-11) */
+    businessDayShifts: [] as { case: string; kind: string; due: string; date: string; amount: number }[],
   };
   const applied: Record<string, Record<string, unknown>> = {};
   /** 置いた出来事・重複として置かなかった出来事の台帳(ケースごと。2026-12-11) */
@@ -489,7 +510,9 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         });
         continue;
       }
-      out.push({ date: dd, amount: due, cat: "入金:売掛", group: "登録済み", basis: "登録済み(freeeの未決済の売上)", meta: { confidence: "確定予定", ids: [`freee:deal:${d.id}`] } });
+      const st = legacy ? { date: dd, shifted: false } : settleDate(dd, "income", k);
+      if (st.shifted) checks.businessDayShifts.push({ case: caseId, kind: "入金", due: dd, date: st.date, amount: due });
+      out.push({ date: st.date, amount: due, cat: "入金:売掛", group: "登録済み", basis: `登録済み(freeeの未決済の売上)${st.shifted ? settleNote(dd, st.date) : ""}`, meta: { confidence: "確定予定", ids: [`freee:deal:${d.id}`] } });
     }
     for (const e of sfEvents) {
       let { date } = e;
@@ -531,12 +554,33 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     return previousBusinessDay(date);
   };
 
+  /**
+   * 休業日が期日の取引の決済日(2026-12-11 Phase 2)。期日が営業日ならそのまま(明示的な決済日を優先)。
+   * 休業日のときの補正は過去実績(2026年の銀行明細)による推計で、種類ごとに分ける:
+   *   入金: 月末の期日は前の営業日(5/31・10/31の期日はほぼすべて前営業日に入金)、それ以外は次の営業日
+   *   一般経費: 月末の期日は前の営業日(月末一括振込)、それ以外は次の営業日
+   *   外注・借入返済・税社保など: 次の営業日(月末・10日の期日が休業日の外注は翌営業日に支払った実績)。
+   *     慎重は、次の営業日が翌月になる場合は前の営業日に置く(支出を予測期間の外へ出さない)
+   *   12/31 は従来どおり shiftDate(年末のケースごとの扱い)に任せる
+   */
+  const settleDate = (due: string, kind: "income" | PayClass, k: Assume): { date: string; shifted: boolean } => {
+    if (!due || !isBankHoliday(due) || due.slice(5) === "12-31") return { date: due, shifted: false };
+    const monthEnd = due === lastDayOfMonth(ym(due));
+    if ((kind === "income" || kind === "一般経費") && monthEnd) return { date: previousBusinessDay(due), shifted: true };
+    const next = nextBusinessDay(due);
+    if (kind !== "income" && k === "慎重" && ym(next) !== ym(due)) return { date: previousBusinessDay(due), shifted: true };
+    return { date: next, shifted: true };
+  };
+  const settleNote = (due: string, date: string) => `／期日${due}は休業日のため${date}に補正(過去実績による推計)`;
+
   const build = (month: string, caseId: CaseId): Ev[] => {
     const E: Ev[] = [];
     const { assume: k, yearEnd } = CASES[caseId];
     const [lo, hi] = WIN[month];
     const isM = month === M;
     const rec = (applied[caseId] ??= {});
+    /** 休業日の補正で予測期間の外へ出た登録済みの支払(期日・分類・金額) */
+    const pushedOut: { due: string; cls: PayClass; amount: number }[] = [];
     const ev = (date: string, amount: number, cat: string, group: string, basis: string, acct: Acct = "当座普通", pclass: PayClass | null = null, meta: EvMeta = {}) => {
       const d = shiftDate(date, amount > 0 ? "in" : "out", yearEnd);
       if (d === null || Math.round(amount) === 0) return;
@@ -588,7 +632,17 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
           ev(p.date, -p.amount, cat, "登録済み", "登録済み(freeeで基準日より後に決済済み)", "当座普通", c, { confidence: "確定実績", ids: [`freee:deal:${d.id}:paid:${p.date}`] });
       }
       // 未決済の残り。支払は発生日が基準日より後でも、登録済み(借入返済の予定など)なら数える(2026-11-18、Python版は発生日で絞って12月の借入返済が漏れていた)
-      if (d.dueAmount > 0 && inWin(dd)) ev(dd, -d.dueAmount, cat, "登録済み", "登録済み(freeeの未決済の支払)", "当座普通", c, { confidence: "確定予定", ids: [`freee:deal:${d.id}`] });
+      if (d.dueAmount > 0 && inWin(dd)) {
+        const st = legacy ? { date: dd, shifted: false } : settleDate(dd, c, k);
+        if (st.shifted) checks.businessDayShifts.push({ case: caseId, kind: c, due: dd, date: st.date, amount: -d.dueAmount });
+        if (inWin(st.date))
+          ev(st.date, -d.dueAmount, cat, "登録済み", `登録済み(freeeの未決済の支払)${st.shifted ? settleNote(dd, st.date) : ""}`, "当座普通", c, { confidence: "確定予定", ids: [`freee:deal:${d.id}`] });
+        else {
+          // 期日はこの月だが、休業日の補正で決済日が翌月(予測期間の外)になるもの。月末の支払枠の推計では登録済みとして数える
+          pushedOut.push({ due: dd, cls: c, amount: d.dueAmount });
+          ledger.skip(caseId, { date: st.date, amount: -d.dueAmount, type: c, period: ym(dd), confidence: "確定予定", label: `freeeの未決済の支払（${c}）` }, `期日${dd}が休業日で、決済は${st.date}（予測期間の外）の見込みのため`);
+        }
+      }
     }
     // 基準日より後に登録済みの、銀行口座からカード等(銀行口座以外)への振替。起点残高に入っていないため振替日に置く(2026-12-10)
     for (const x of inp.transfers) {
@@ -600,7 +654,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       }
     }
     const registered = (cls: PayClass, lo2: string, hi2: string) => {
-      let s = 0;
+      let s = pushedOut.filter((x) => x.cls === cls && x.due >= lo2 && x.due <= hi2).reduce((a, x) => a + x.amount, 0);
       for (const e of E) {
         if (e.group !== "登録済み" || e.amount >= 0 || e.date < lo2 || e.date > hi2 || !e.pclass) continue;
         if (e.pclass === cls) s += -e.amount;
@@ -721,10 +775,14 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         // 外注の支払(取引先への振込)は定例の出金(口座振替など)と同じ支払にならない。金額が近くても重ねない判定に使わない(2026-12-10:
         // 12月の社会保険料が、近い日の同額に近い外注の支払と重なると判定されて漏れていた)
         // 支払予定(賞与・納税、pclass なし)も登録済みの未決済の取引ではないため使わない(賞与の社会保険料と毎月の社会保険料を取り違えない)
-        const single = near.some((e) => (legacy || (e.pclass !== null && e.pclass !== "外注")) && Math.abs(-e.amount - amount) <= amount * 0.02);
+        // 2026-12-11 Phase 2: 定例の出金の支払分類(過去の出金に対応するfreeeの取引の分類)と違う分類の登録済みの支払は、金額が近くても同じ支払としない
+        // (休業日の補正で借入返済が1/12になり、1/14のカードの引落し(定例)を同額に近い借入返済と取り違えた)。分類が分からない定例は借入返済とは重ねない
+        const lc = legacy ? undefined : lineClass(line);
+        const classOk = (c: PayClass | null) => legacy || (lc ? c === lc : c !== "借入返済");
+        const single = near.some((e) => (legacy || (e.pclass !== null && e.pclass !== "外注")) && classOk(e.pclass) && Math.abs(-e.amount - amount) <= amount * 0.02);
         // 分類の合計で重ねないのは借入返済・税社保だけ(外注・一般経費は月末一括振込・10日前後の推計の側で差し引く)
         const byClass = new Map<string, number>();
-        for (const e of near) if (e.pclass === "借入返済" || e.pclass === "税・社会保険") byClass.set(e.pclass, (byClass.get(e.pclass) ?? 0) + -e.amount);
+        for (const e of near) if ((e.pclass === "借入返済" || e.pclass === "税・社会保険") && (legacy || !lc || e.pclass === lc)) byClass.set(e.pclass, (byClass.get(e.pclass) ?? 0) + -e.amount);
         const classSum = [...byClass.values()].some((v) => Math.abs(v - amount) <= amount * 0.03);
         if (social) {
           socialPlacements.push({ caseId, nominal, date, amount, skipped: single || classSum ? "登録済みの支払と重なるため置かない" : null, line: line.label, history: line.dates });
@@ -780,6 +838,14 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       if (isM) {
         gaiEst = regGai;
         gaiBasis = "登録済みの外注のみ(未登録外注は支払日を推定して別に置く)";
+      } else if (k === "慎重" && !legacy) {
+        // 2026-12-11 Phase 2: 慎重は、直近3か月の最大・平均(標準と同じ)・前年同月の一括振込から一般経費の最大を引いた額のうち最も大きいもの。
+        // 前年同月の式だけだと、前年の一括振込に外注がほぼ無い月(一般経費の最大とほぼ同額)で外注が0円になり、標準より少なかった
+        const recentMax = max(monthEndGaichu.map((g) => g.amount));
+        const prevYear = prevYearBulkTxn ? Math.max(0, prevYearBulkTxn.amount - generalStat.max) : 0;
+        gaiEst = Math.max(recentMax, gaichuMeMean, prevYear);
+        const pick = gaiEst === recentMax ? "直近3か月の月末期日の外注の支払の最大" : gaiEst === gaichuMeMean ? "直近3か月の月末期日の外注の支払の平均" : `前年${monthLabel(month)}の月末一括振込−一般経費の最大`;
+        gaiBasis = `推計(慎重: ${pick}。直近3か月の最大・平均、前年同月の一括振込−一般経費の最大のうち大きい方−登録済みの外注)`;
       } else if (k === "慎重" && prevYearBulkTxn) {
         gaiEst = prevYearBulkTxn.amount - generalStat.max;
         gaiBasis = `推計(慎重: 前年${monthLabel(month)}の月末一括振込−一般経費の最大を外注分とし、登録済みの外注を差し引く)`;
@@ -792,7 +858,12 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
       const meLess = meItems.reduce((s2, x) => s2 + x.unregistered, 0);
       const gaiUnreg = Math.max(0, gaiEst - regGai - meLess);
       if (meLess > 0) gaiBasis += `−同じ月末の支払枠に個別に置いた未登録外注(${meItems.map((x) => x.vendor).join("・")})`;
-      ev(lb, -gaiUnreg, isM ? "出金:外注(未登録)" : "出金:外注(月末の未登録分)", "推計・仮定", gaiBasis);
+      // 外注の月末支払は、月末が休業日なら翌営業日(過去実績。登録済みの外注と同じ補正。慎重は翌月になるなら最終営業日)
+      const gaiSt = legacy ? { date: lb, shifted: false } : settleDate(lastDayOfMonth(month), "外注", k);
+      const gaiDate = gaiSt.shifted ? gaiSt.date : lb;
+      if (inWin(gaiDate)) ev(gaiDate, -gaiUnreg, isM ? "出金:外注(未登録)" : "出金:外注(月末の未登録分)", "推計・仮定", `${gaiBasis}${gaiSt.shifted ? settleNote(lastDayOfMonth(month), gaiDate) : ""}`);
+      else if (gaiUnreg > 0)
+        ledger.skip(caseId, { date: gaiDate, amount: -gaiUnreg, type: "外注", period: month, confidence: "過去実績による推計", label: "外注(月末の未登録分)の推計" }, `月末${lastDayOfMonth(month)}が休業日で、支払は${gaiDate}（予測期間の外）の見込みのため`);
       rec[`bulk_${month}`] = { general, registeredGeneral: regGen, gaichuEstimate: gaiEst, registeredGaichu: regGai, lessUnregisteredPlacedSamePeriod: meLess, unregisteredGaichu: gaiUnreg };
     }
 
@@ -998,6 +1069,8 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
         near: ledger.near.map(({ scope, type, period, candidateAmount, existingAmount }) => ({ case: scope, type, period, candidateAmount, existingAmount })),
         collisions: ledger.collisions.map(({ scope, labels }) => ({ case: scope, labels })),
       },
+      // 休業日の期日を補正した取引(ケース・種類・期日・決済日・金額)。取引先名は残さない
+      businessDayShifts: checks.businessDayShifts,
       ownTransfers: checks.ownTransfers,
       excludedFromBulk: [...checks.excludedFromBulk.entries()].map(([key, amount]) => {
         const [c, m, cls] = key.split("\u0000");

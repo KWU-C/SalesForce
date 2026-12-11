@@ -83,6 +83,8 @@ export interface ReferenceForecastRecord {
       adjustments?: Record<string, unknown>;
       /** 確度と重複の確認(2026-12-11〜) */
       dedupe?: ReferenceDedupeChecks;
+      /** 休業日の期日を補正した取引(2026-12-11〜)。補正は過去実績による推計 */
+      businessDayShifts?: { case: string; kind: string; due: string; date: string; amount: number }[];
     };
   };
   matching: {

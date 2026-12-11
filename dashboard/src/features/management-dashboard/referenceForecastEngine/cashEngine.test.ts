@@ -223,9 +223,10 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     const cau = o.cases.find((c) => c.id === "cautious")!.months[1];
     const std = o.cases.find((c) => c.id === "standard")!.months[1];
     expect(o.paymentSchedule.items.filter((i) => i.id.startsWith("monthlySocialInsurance-")).map((i) => i.amount)).toEqual([2_000_000, 2_000_000]);
-    // 毎月の分: 12月末納付(11月分)は標準・慎重とも12/30、1月末納付(12月分)は標準が2/1で期間外、慎重は1/29
+    // 毎月の分: 12月末納付(11月分)は月末(12/31)の引落しで、標準・慎重とも翌営業日の1/4(2026-12-11 Phase 2。以前は30日に置いていた)。
+    // 1月末納付(12月分)は標準が2/1で期間外、慎重は1/29
     const dec = o.paymentSchedule.items.find((i) => i.id === "monthlySocialInsurance-2026-12")!;
-    expect(dec).toMatchObject({ targetPeriod: "11月分の保険料（12月末納付）", payDate: "2026-12-30", cautiousPayDate: "2026-12-30", inForecastMonth: "2026-12" });
+    expect(dec).toMatchObject({ targetPeriod: "11月分の保険料（12月末納付）", payDate: "2027-01-04", cautiousPayDate: "2027-01-04", inForecastMonth: "2027-01" });
     const jan = o.paymentSchedule.items.find((i) => i.id === "monthlySocialInsurance-2027-01")!;
     expect(jan).toMatchObject({ targetPeriod: "12月分の保険料（1月末納付）", payDate: "2027-02-01", cautiousPayDate: "2027-01-29", inForecastMonth: null });
     expect(jan.dateBasis).toContain("慎重は予測の最終月の月末の引落を月内の前の営業日2027-01-29に置く");
@@ -318,5 +319,26 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     };
     expect(make(2)).toEqual([["出金:税社保", -980_000]]);
     expect(make(1)).toEqual([["出金:定例(過去の銀行明細)", -1_000_000]]);
+  });
+});
+
+describe("休業日の期日の補正・慎重の外注(2026-12-11 Phase 2、金額は架空)", () => {
+  it("休業日が期日の登録済みの外注・入金は次の営業日に置き、補正を記録する", () => {
+    const inp = inputs();
+    inp.expenseDeals = [...inp.expenseDeals, deal({ type: "expense", amount: 77_777, dueAmount: 77_777, dueDate: "2026-11-23", details: [{ accountName: "外注費", amount: 77_777, description: "" }] })];
+    inp.incomeDeals = [...inp.incomeDeals, deal({ type: "income", amount: 66_666, dueAmount: 66_666, partnerId: 2, dueDate: "2026-12-20" })];
+    const o = computeCash(inp, []);
+    expect(o.dailyStandard.some((e) => e.amount === -77_777 && e.date === "2026-11-24")).toBe(true);
+    expect(o.dailyStandard.some((e) => e.amount === 66_666 && e.date === "2026-12-21")).toBe(true);
+    const shifts = (o.checks as { businessDayShifts: { case: string; due: string; date: string }[] }).businessDayShifts;
+    expect(shifts.some((x) => x.case === "standard" && x.due === "2026-11-23" && x.date === "2026-11-24")).toBe(true);
+  });
+
+  it("慎重の翌月の外注(月末の未登録分)は標準より少なくならない", () => {
+    const o = computeCash(inputs(), []);
+    const cat = "出金:外注(月末の未登録分)";
+    const std = o.cases.find((c) => c.id === "standard")!.months[1].byCategory[cat] ?? 0;
+    const cau = o.cases.find((c) => c.id === "cautious")!.months[1].byCategory[cat] ?? 0;
+    expect(cau).toBeLessThanOrEqual(std);
   });
 });

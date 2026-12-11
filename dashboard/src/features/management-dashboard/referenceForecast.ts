@@ -1,3 +1,4 @@
+import type { ReserveReconciliationResult } from "./referenceForecastEngine/reserveReconciliation";
 /**
  * 資金・損益の参考予測(DEVのみ、2026-11-17)。
  *
@@ -41,6 +42,17 @@ export interface ReferenceCashCase {
   label: string;
   /** 含めるべきだが、データを取得できず含められていない支出(2026-11-18〜。無ければ省略) */
   missingOutflows?: string[];
+  /**
+   * 予測期間の後〜翌営業日の支払(補足。2026-12-11 Phase 6〜)。予測期間の最終日が休業日などで翌月初へずれる支払を、
+   * 予測期間の境界で見えなくしないために残す。月末の残高・最低残高には入れない
+   */
+  afterWindow?: {
+    from: string;
+    through: string;
+    items: { date: string; amount: number; cat: string; basis: string; confidence: string; shiftedFrom?: string }[];
+    total: number;
+    balanceAfter: number;
+  };
   months: ReferenceCashMonth[];
 }
 
@@ -114,6 +126,8 @@ export interface ReferenceForecastRecord {
   paymentSchedule?: ReferencePaymentSchedule;
   /** 資金サマリーの控除額(短期借入)・納税・賞与の準備額。月末ごと(scripts/reference-forecast/month_end_reserve.py、2026-11-17) */
   monthEndReserve?: ReferenceMonthEndReserve;
+  /** 納税・賞与の準備額・支払予定の答え合わせ(2026-12-11 Phase 6〜。同じ内容を reserveReconciliations に追加保存する) */
+  reserveReconciliation?: ReserveReconciliationResult;
   /** 計算の方法(2026-11-18)。devRecompute=DEVの画面の再計算、prodRecompute=本番の画面の再計算(2026-11-19)。無ければローカルの手動計算 */
   computeMode?: "devRecompute" | "prodRecompute";
   /** 計算方法の版(2026-11-19)。engine=参考予測の計算方法、cashFlowActuals=入出金の実績(月次資金収支)の算出版 */
@@ -166,8 +180,64 @@ export interface ReferenceMonthEndReserveMonth {
     assumedMonthly: number;
     amount: number;
   };
-  bonus: { estimate: number; elapsedMonths: number; spanMonths: number; amount: number };
+  bonus: {
+    estimate: number;
+    elapsedMonths: number;
+    spanMonths: number;
+    amount: number;
+    /** 見込額の内訳(2026-12-11 Phase 6〜。それより前の記録には無い。見込額＝総支給の見込み＋会社負担の社会保険料) */
+    parts?: ReferenceBonusEstimateParts;
+  };
+  /** 法人税等の準備額(2026-12-11 Phase 6〜。それより前の記録には無く、合計にも入っていない) */
+  corporateTax?: ReferenceCorporateTaxReserve;
   reserveTotal: number;
+}
+
+/** 賞与の見込額の内訳と根拠(答え合わせで差を分解するために残す) */
+export interface ReferenceBonusEstimateParts {
+  status: "推計" | "確定";
+  /** 総支給の見込み */
+  gross: number;
+  /** 会社負担の社会保険料の見込み(健康・介護・厚生年金・子ども・子育て支援金・拠出金。雇用保険は労働保険で別に納付するため含めない) */
+  employerSocial: number;
+  /** 本人負担の社会保険料の見込み(総支給から差し引かれ、会社がまとめて納付する。見込額の総支給に含まれる) */
+  employeeSocial: number;
+  /** 前年同季の支給実績(総支給)・その月の基本給の合計(役員報酬を含む)・支給人数 */
+  prevGross: number;
+  prevBase: number | null;
+  prevCount: number | null;
+  /** 現在の基本給の合計(役員報酬を含む)・人数(給与明細) */
+  baseNow: number | null;
+  countNow: number | null;
+  /** 前年同季の支給月数(総支給÷基本給)。同じ月数を現在の基本給に掛ける(支給月数の変更＝経営判断は予測しない) */
+  months: number | null;
+  /** 会社負担の率(会社負担÷本人負担、直近の給与明細) */
+  employerRate: number | null;
+  /** 2026-12-11 より前の計算方法(前年同季の総支給そのまま)の見込額。改善の効果の比較用 */
+  estimateV1: number;
+  basis: string;
+}
+
+/** 法人税等の準備額(所得にかかる分＋均等割＋前期分の未払) */
+export interface ReferenceCorporateTaxReserve {
+  /** 未払法人税等の月末残高(前期分の未納付) */
+  payable: number;
+  /** 均等割の年額(前期の確定納付から)と経過月数分 */
+  perCapitaAnnual: number;
+  perCapitaAccrued: number;
+  /** 期首〜月末の税引前損益(締まった月の値。予測の月は直近の締まった月の値) */
+  preTaxIncome: number | null;
+  preTaxIncomeMonth: string | null;
+  /** 繰越欠損金の目安(会計の損失の累計) */
+  lossCarryforward: number;
+  /** 所得にかかる税の概算(法定の標準税率) */
+  incomeTax: number;
+  /** 当期の中間納付済み(予測に置いた納付を含む) */
+  interimPaid: number;
+  elapsedMonths: number;
+  amount: number;
+  status: "推計" | "金額未確定";
+  basis: string;
 }
 
 export interface ReferenceMonthEndReserve {
@@ -326,7 +396,7 @@ export function validateReferenceForecastRecord(value: unknown): string[] {
     if (!/^\d{4}-\d{2}$/.test(m.month)) errors.push(`準備額 ${m.month} の月の形式が違います`);
     const parts = [m.shortTermBorrowing, m.consumptionTax?.amount, m.bonus?.amount, m.reserveTotal];
     if (!parts.every((v) => Number.isFinite(v) && v >= 0)) errors.push(`準備額 ${m.month} の金額が正の数値ではありません`);
-    else if (m.consumptionTax.amount + m.bonus.amount !== m.reserveTotal) errors.push(`準備額 ${m.month} の合計が内訳と一致しません`);
+    else if (m.consumptionTax.amount + m.bonus.amount + (m.corporateTax?.amount ?? 0) !== m.reserveTotal) errors.push(`準備額 ${m.month} の合計が内訳と一致しません`);
   }
   // 損益の参考試算はローカルの手動計算(前回の計算表が必要)で、画面の再計算では作らない。本番の最初の記録のように
   // 引き継ぐ記録が無い場合は空になり、画面では「未計算」と表示する(2026-11-19)

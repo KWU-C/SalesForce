@@ -97,4 +97,14 @@ export interface RfReserveInputs {
   consumptionTaxPayableJournals: RfManualJournal[];
   /** 前期末の仮受消費税の振替伝票(決算振替) */
   closingJournals: RfManualJournal[];
+  /** 当期の期首からその月末までの税引前当期純損益(締まった月。2026-12-11 Phase 6)。取得できなければ null */
+  preTaxIncomeByMonth?: Record<string, number | null>;
+  /** その月に仕掛品の月末評価が計上されているか(経理の月末調整が済んだ月の目安。2026-12-11 Phase 6) */
+  wipValuedByMonth?: Record<string, boolean | null>;
+  /** 上の納税の取引の取得の開始日(YYYY-MM-DD)。バックテストで前期の納付がそろうかの判定に使う */
+  taxSince?: string;
+  /** バックテスト用に別に取得した、より前の納税の取引(予測・準備額の計算には使わない。2026-12-11 Phase 6) */
+  backtestTax?: { since: string; provisionalTaxDeals: RfDeal[]; consumptionTaxPayableDeals: RfDeal[]; consumptionTaxPayableJournals: RfManualJournal[] };
+  /** 過去の期の税引前当期純損益(期の年 → 金額。繰越欠損金の目安。2026-12-11 Phase 6) */
+  priorPreTaxIncomes?: Record<string, number | null>;
 }

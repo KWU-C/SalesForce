@@ -444,10 +444,27 @@ export async function getRfBonusMonth(companyId: number, ym: string, deps: Forec
  * 会計年度の税引前当期純損益(損益計算書の集計行、期首〜期末)。法人税の中間申告の要否の目安に使う(2026-12-10)。
  * 取得できなければ null(0円にしない)
  */
-export async function getRfPreTaxIncome(companyId: number, fiscalYear: number, deps: ForecastClientDeps = {}): Promise<number | null> {
+/**
+ * その月に仕掛品の月末評価(製造原価報告書の[製]期末仕掛品の貸方)が計上されているか(2026-12-11 Phase 6)。
+ * 経理の月末調整が済んだ月の目安(wipTransfer.ts と同じ判定)。取得できなければ null
+ */
+export async function getRfWipValued(companyId: number, fiscalYear: number, month: number, deps: ForecastClientDeps = {}): Promise<boolean | null> {
+  const data = await freeeRead<{ trial_cr: { balances: { account_item_name?: string; credit_amount?: number }[] } }>(
+    "trial_cr",
+    ACCOUNTING_BASE_URL,
+    "/api/1/reports/trial_cr",
+    { company_id: companyId, fiscal_year: fiscalYear, start_month: month, end_month: month },
+    deps
+  );
+  const row = data.trial_cr.balances.find((b) => b.account_item_name === "[製]期末仕掛品");
+  return (row?.credit_amount ?? 0) !== 0;
+}
+
+/** 税引前当期純損益(期首〜endMonth。endMonth を省くと期末まで)。2026-12-11 に endMonth を追加 */
+export async function getRfPreTaxIncome(companyId: number, fiscalYear: number, deps: ForecastClientDeps = {}, endMonth?: number): Promise<number | null> {
   const data = await freeeRead<{
     trial_pl: { balances: { account_category_name?: string; account_item_name?: string; total_line?: boolean; closing_balance?: number }[] };
-  }>("trial_pl", ACCOUNTING_BASE_URL, "/api/1/reports/trial_pl", { company_id: companyId, fiscal_year: fiscalYear }, deps);
+  }>("trial_pl", ACCOUNTING_BASE_URL, "/api/1/reports/trial_pl", { company_id: companyId, fiscal_year: fiscalYear, ...(endMonth ? { end_month: endMonth } : {}) }, deps);
   const row = data.trial_pl.balances.find((b) => b.total_line && !b.account_item_name && b.account_category_name === "税引前当期純損益金額");
   return typeof row?.closing_balance === "number" ? row.closing_balance : null;
 }

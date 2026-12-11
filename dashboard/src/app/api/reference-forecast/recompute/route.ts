@@ -5,7 +5,7 @@ import { isManagementDashboardAuthorized } from "@/config/managementDashboardAcc
 import { isReferenceForecastEnabled } from "@/features/management-dashboard/referenceForecast";
 import { buildReferenceForecastRecord } from "@/features/management-dashboard/referenceForecastEngine/buildRecord";
 import { collectReferenceForecastInputs, ReferenceForecastInputError } from "@/features/management-dashboard/referenceForecastEngine/collectInputs";
-import { addReferenceForecast, getLatestReferenceForecast } from "@/repositories/referenceForecastRepository";
+import { addReferenceForecast, addReserveReconciliations, getLatestReferenceForecast, listRecentReferenceForecasts } from "@/repositories/referenceForecastRepository";
 import { verifyIapJwt } from "@/services/iap/verifyIapJwt";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +31,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "too_soon", message: "直前に計算した記録があります。2分ほどおいてから再計算してください" }, { status: 409 });
     }
     const inputs = await collectReferenceForecastInputs();
+    // 答え合わせ(2026-12-11 Phase 6): 過去の記録の推計を、その後の freee の支払実績と照合する
+    const pastRecords = await listRecentReferenceForecasts();
     const dev = isDevDeployment();
     const { record, warnings } = buildReferenceForecastRecord(inputs, {
       createdBy: `${dev ? "DEV" : "本番"}の再計算(${verification.email})`,
@@ -38,9 +40,18 @@ export async function POST(request: NextRequest) {
       codeRevision: process.env.K_REVISION,
       computeMode: dev ? "devRecompute" : "prodRecompute",
       previous,
+      pastRecords,
     });
     await addReferenceForecast(record);
-    return NextResponse.json({ id: record.id, baseDate: record.baseDate, warnings });
+    // 照合の記録は予測の記録の後に追加する(既にある照合は書かない)。失敗しても予測の記録は残る
+    let reconciliation: { added: number; existing: number } | { error: string };
+    try {
+      reconciliation = await addReserveReconciliations(record.reserveReconciliation?.entries ?? []);
+    } catch (e) {
+      reconciliation = { error: e instanceof Error ? e.message.slice(0, 200) : "unknown" };
+      console.error(`[reference-forecast recompute] reconciliation: ${"error" in reconciliation ? reconciliation.error : ""}`);
+    }
+    return NextResponse.json({ id: record.id, baseDate: record.baseDate, warnings, reconciliation });
   } catch (e) {
     // 基準日を決められない(未処理の銀行明細が古くから残る)など、入力の問題。記録は保存せず、前の記録を使う(2026-12-10)
     if (e instanceof ReferenceForecastInputError) {

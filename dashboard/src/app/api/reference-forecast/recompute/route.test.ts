@@ -8,10 +8,17 @@ const latestMock = vi.fn();
 const addMock = vi.fn();
 const collectMock = vi.fn();
 const buildMock = vi.fn();
+const listRecentMock = vi.fn(async () => [] as unknown[]);
+const addReconMock = vi.fn(async () => ({ added: 0, existing: 0 }));
 
 vi.mock("@/services/iap/verifyIapJwt", () => ({ verifyIapJwt: verifyIapJwtMock }));
 vi.mock("@/features/management-dashboard/referenceForecast", () => ({ isReferenceForecastEnabled: enabledMock }));
-vi.mock("@/repositories/referenceForecastRepository", () => ({ getLatestReferenceForecast: latestMock, addReferenceForecast: addMock }));
+vi.mock("@/repositories/referenceForecastRepository", () => ({
+  getLatestReferenceForecast: latestMock,
+  addReferenceForecast: addMock,
+  listRecentReferenceForecasts: listRecentMock,
+  addReserveReconciliations: addReconMock,
+}));
 vi.mock("@/features/management-dashboard/referenceForecastEngine/collectInputs", () => ({
   collectReferenceForecastInputs: collectMock,
   ReferenceForecastInputError: class ReferenceForecastInputError extends Error {},
@@ -62,9 +69,12 @@ describe("POST /api/reference-forecast/recompute", () => {
     buildMock.mockReturnValue({ record: { id: "2026-11-18_20261118T130000", baseDate: "2026-11-18" }, warnings: [] });
     const res = await post();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ id: "2026-11-18_20261118T130000", baseDate: "2026-11-18", warnings: [] });
-    expect(buildMock.mock.calls[0][1]).toMatchObject({ previous, createdBy: `DEVの再計算(${allowed})`, computeMode: "devRecompute" });
+    expect(await res.json()).toEqual({ id: "2026-11-18_20261118T130000", baseDate: "2026-11-18", warnings: [], reconciliation: { added: 0, existing: 0 } });
+    expect(buildMock.mock.calls[0][1]).toMatchObject({ previous, createdBy: `DEVの再計算(${allowed})`, computeMode: "devRecompute", pastRecords: [] });
     expect(addMock).toHaveBeenCalledWith({ id: "2026-11-18_20261118T130000", baseDate: "2026-11-18" });
+    // 照合の記録は予測の記録の後に追加する(2026-12-11 Phase 6)
+    expect(addReconMock).toHaveBeenCalledWith([]);
+    expect(addMock.mock.invocationCallOrder[0]).toBeLessThan(addReconMock.mock.invocationCallOrder[0]);
   });
 
   it("本番では「本番の再計算」として記録し、Gitのコミットとリビジョンを渡す(2026-11-19)", async () => {

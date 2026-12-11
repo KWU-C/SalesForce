@@ -2,6 +2,7 @@ import { EXTERNAL_CASH_FLOW_CALCULATION_VERSION } from "../externalCashFlow";
 import { REFERENCE_FORECAST_ENGINE_VERSION, REFERENCE_FORECAST_SCHEMA_VERSION, type ReferenceForecastRecord, type ReferenceMethodComparison } from "../referenceForecast";
 import { addMonths } from "./calendar";
 import { computeCash } from "./cashEngine";
+import { reconcileReserves } from "./reserveReconciliation";
 import { computeReserves } from "./reserve";
 import { matchSales } from "./salesMatching";
 import type { RfDeal, RfInputs, RfManualJournal } from "./types";
@@ -16,6 +17,8 @@ export function buildReferenceForecastRecord(
     createdBy: string;
     codeCommit: string;
     previous: ReferenceForecastRecord | null;
+    /** 答え合わせに使う過去の記録(2026-12-11 Phase 6)。省くと照合しない(バックテストだけ) */
+    pastRecords?: ReferenceForecastRecord[];
     computeMode?: "devRecompute" | "prodRecompute";
     codeRevision?: string;
   }
@@ -122,6 +125,7 @@ export function buildReferenceForecastRecord(
     monthEndReserve,
     paymentReserve,
     methodComparison,
+    reserveReconciliation: reconcileReserves(inp, cash.paymentSchedule.items, base, opts.pastRecords ?? [], inp.computedAt),
     paymentSchedule: {
       items: cash.paymentSchedule.items.map(({ cautiousAmount: _a, registeredInForecast: _r, placedByRecurring: _p, category: _g, ...rest }) => rest),
       assumptions: cash.paymentSchedule.assumptions,

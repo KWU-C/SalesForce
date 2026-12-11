@@ -223,6 +223,9 @@ function ReserveMonthFormula({ row }: { row: FundComparisonRow }) {
       {depositLines}
       <span>{`消費税の準備額 ${yenOrNone(t.amount)} ＝ ${taxTerms.join(" ")}`}</span>
       <span>{`賞与の準備額 ${yenOrNone(b.amount)} ＝ 見込額 ${yen(b.estimate)} × ${b.elapsedMonths}/${b.spanMonths}か月`}</span>
+      {b.parts && <span className="text-xs text-[var(--text-muted)]">{`見込額（${b.parts.status}）：${b.parts.basis}`}</span>}
+      {rm.corporateTax && <span>{`法人税等の準備額 ${yenOrNone(rm.corporateTax.amount)}（${rm.corporateTax.status}）`}</span>}
+      {rm.corporateTax && <span className="text-xs text-[var(--text-muted)]">{rm.corporateTax.basis}</span>}
       <span>{`準備額控除後 ${yen(row.afterReserve)} ＝ 預金総合計（差引） ${yen(row.afterDeduction)} − 納税・賞与の準備額（推計） ${yen(rm.reserveTotal)}`}</span>
     </li>
   );

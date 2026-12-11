@@ -1,5 +1,12 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { addReferenceForecast, getLatestReferenceForecast, type ReferenceForecastStore } from "./referenceForecastRepository";
+import {
+  addReferenceForecast,
+  addReserveReconciliations,
+  getLatestReferenceForecast,
+  listRecentReferenceForecasts,
+  type ReferenceForecastStore,
+} from "./referenceForecastRepository";
+import type { ReserveReconciliationEntry } from "@/features/management-dashboard/referenceForecastEngine/reserveReconciliation";
 import {
   formatManYenDelta,
   formatManYenInt,
@@ -152,5 +159,47 @@ describe("記録の検査と表示の書式", () => {
     expect(formatManYenDelta(23_264_916)).toBe("＋2,326万円");
     expect(formatManYenDelta(-8_750_639)).toBe("▲875万円");
     expect(formatManYenDelta(4_000)).toBe("±0万円");
+  });
+});
+
+// 2026-12-11 Phase 6: 準備額の答え合わせの記録(追加だけ。同じIDは書かない)
+describe("照合の記録の保存(reserveReconciliations)", () => {
+  function reconStore() {
+    const recon = new Map<string, ReserveReconciliationEntry>();
+    const { docs, store } = memoryStore();
+    store.createReconciliation = vi.fn(async (id: string, doc: ReserveReconciliationEntry) => {
+      if (recon.has(id)) return false;
+      recon.set(id, doc);
+      return true;
+    });
+    store.listRecent = vi.fn(async (n: number) => [...docs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, n));
+    return { recon, docs, store };
+  }
+  const entry = (id: string, diff: number) => ({ id, diff }) as unknown as ReserveReconciliationEntry;
+
+  it("新しい照合だけを追加し、既にある照合は上書きしない", async () => {
+    vi.stubEnv("ALLOW_PRODUCTION_DATA_WRITES", "true");
+    const { recon, store } = reconStore();
+    expect(await addReserveReconciliations([entry("bonus:2026-12__a__v1", 100)], store, "dashboard-dev")).toEqual({ added: 1, existing: 0 });
+    expect(await addReserveReconciliations([entry("bonus:2026-12__a__v1", 999), entry("bonus:2026-12__b__v1", 5)], store, "dashboard-dev")).toEqual({ added: 1, existing: 1 });
+    expect(recon.get("bonus:2026-12__a__v1")?.diff).toBe(100);
+  });
+
+  it("書き込みガード: dev2のサービスは本番のデータベースに書けない。本番・dev以外にも書かない", async () => {
+    const { store } = reconStore();
+    vi.stubEnv("K_SERVICE", "tcd-dashboard-dev2");
+    vi.stubEnv("FIRESTORE_DATABASE_ID", "dashboard");
+    await expect(addReserveReconciliations([entry("x", 1)], store, "dashboard")).rejects.toThrow();
+    await expect(addReserveReconciliations([entry("x", 1)], store, "other-db")).rejects.toThrow("にだけ保存します");
+    expect(store.createReconciliation).not.toHaveBeenCalled();
+  });
+
+  it("答え合わせ用の過去の記録は新しい順。本番・dev以外のデータベースでは読まない", async () => {
+    vi.stubEnv("ALLOW_PRODUCTION_DATA_WRITES", "true");
+    const { store } = reconStore();
+    await addReferenceForecast(record(), store, "dashboard-dev");
+    await addReferenceForecast(record({ id: "2026-11-16_20261117T130000", createdAt: "2026-11-17T13:00:00+09:00" }), store, "dashboard-dev");
+    expect((await listRecentReferenceForecasts(10, store, "dashboard-dev")).map((r) => r.id)).toEqual(["2026-11-16_20261117T130000", "2026-11-16_20261117T120000"]);
+    expect(await listRecentReferenceForecasts(10, store, "other-db")).toEqual([]);
   });
 });

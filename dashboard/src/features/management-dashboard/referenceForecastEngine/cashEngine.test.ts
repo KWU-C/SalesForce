@@ -237,6 +237,14 @@ describe("人件費・納税の支払予定の日別予測への反映(2026-12-1
     expect(si).toMatchObject({ amountStatus: "登録済み", amount: 1_990_000, payDate: "2027-02-01", cautiousPayDate: "2027-01-29", inForecastMonth: null });
     // 登録済みの取引(期日なし)は登録済みの出金としては置かれない(支払予定の1回だけ)
     expect(o.dailyStandard.filter((e) => e.amount === -1_990_000)).toEqual([]);
+    // 2026-12-11 Phase 6: 標準で予測期間の外(2/1)になる支払は、残高に入れず「予測期間の後の支払(補足)」に残す
+    const aw = o.cases.find((c) => c.id === "standard")!.afterWindow!;
+    expect(aw).toMatchObject({ from: "2027-02-01", through: "2027-02-01" });
+    expect(aw.items.filter((x) => x.cat === "出金:賞与の社会保険料").map((x) => x.amount)).toEqual([-1_990_000]);
+    expect(aw.items.some((x) => x.cat.startsWith("出金:定例") && x.amount <= -2_000_000)).toBe(true);
+    expect(aw.balanceAfter).toBe(std.end + aw.total);
+    // 慎重は月内(1/29)に置いているので補足には出ない
+    expect(o.cases.find((c) => c.id === "cautious")!.afterWindow!.items.filter((x) => x.amount <= -1_990_000)).toEqual([]);
   });
 
   it("基準日より後に決済済みの取引は、期日ではなく決済日に置く(起点残高に入っていないため落とさない)", () => {

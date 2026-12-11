@@ -29,6 +29,7 @@ import {
 import { CostStructureSection } from "@/features/management-dashboard/CostStructureSection";
 import { SectionBanner } from "@/features/management-dashboard/SectionBanner";
 import { FundSummaryDetailSection, FundSummarySection, PaymentReserveSection, PaymentScheduleSection } from "@/features/management-dashboard/FundSummarySection";
+import { ReserveReconciliationSection } from "@/features/management-dashboard/ReserveReconciliationSection";
 import { actualTargets, buildActualRow, buildForecastState } from "@/features/management-dashboard/fundSummary";
 import { ManagementTabs } from "@/features/management-dashboard/ManagementTabs";
 import { periodLabel } from "@/features/management-dashboard/OverviewSections";
@@ -645,6 +646,7 @@ export default async function ManagementPage() {
           <ReferenceCashForecastSection record={referenceForecast} />
           <PaymentScheduleSection record={referenceForecast} />
           <PaymentReserveSection record={referenceForecast} />
+          <ReserveReconciliationSection record={referenceForecast} />
         </div>
       )}
       {loanStatusErrorNotice}

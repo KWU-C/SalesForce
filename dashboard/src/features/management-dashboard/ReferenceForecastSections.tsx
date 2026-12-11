@@ -126,6 +126,51 @@ function MissingOutflows({ c }: { c: ReferenceCashCase }) {
 }
 
 /** 経理資料との比較用残高(2026-12-11 Phase 5)。予測残高から納税用とみられる口座の基準日の残高を一律に引いた参考値 */
+/**
+ * 予測期間の後〜翌営業日の支払(補足。2026-12-11 Phase 6)。予測の最終日が休業日で翌月初へずれる支払を、
+ * 予測期間の境界で見えなくしないよう表に添える。月末の残高・最低残高には入れていない
+ */
+export function AfterWindowNote({ cases }: { cases: ReferenceCashCase[] }) {
+  const rows = cases.filter((c) => c.afterWindow);
+  if (rows.length === 0 || rows.every((c) => c.afterWindow!.items.length === 0)) return null;
+  const a0 = rows[0].afterWindow!;
+  const range = a0.from === a0.through ? formatMonthDay(a0.through) : `${formatMonthDay(a0.from)}〜${formatMonthDay(a0.through)}`;
+  const std = rows.find((c) => c.id === "standard")?.afterWindow;
+  return (
+    <div className="flex flex-col gap-1">
+      <SubHeading>{`予測期間の後の支払（補足：${range}、翌営業日まで）`}</SubHeading>
+      <div className="overflow-x-auto">
+        <table className="min-w-full text-sm">
+          <thead>
+            <tr className="border-b border-[var(--border-hairline)]">
+              <th className={thLeft}>ケース</th>
+              <th className={th}>{`${range}の支払`}</th>
+              <th className={th}>支払後の参考残高</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((c) => (
+              <tr key={`aw-${c.id}`} className="border-b border-[var(--gridline)]">
+                <td className={tdLeft}>{c.label}</td>
+                <td className={td}>{formatYenInt(c.afterWindow!.total).replace(/円$/, "")}</td>
+                <td className={td}>{formatYenInt(c.afterWindow!.balanceAfter).replace(/円$/, "")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-[var(--text-muted)]">
+        予測期間の最終日が休業日などで、翌月初に引き落とされる・振り込む支払です。上の月末の残高・日末最低には入れていません（予測期間の境界で支払が見えなくならないよう補足として表示）。慎重ケースは、翌月にずれる支払を月内の最終営業日に置くため、ここには通常出ません。
+      </p>
+      {std && std.items.length > 0 && (
+        <DetailsBox summary="内訳（標準ケース）">
+          <NoteList items={std.items.map((x) => `${formatMonthDay(x.date)} ${x.cat.replace(/^出金:/, "")} ${formatYenInt(-x.amount)}${x.shiftedFrom ? `（期日${formatMonthDay(x.shiftedFrom)}）` : ""}：${x.basis}`)} />
+        </DetailsBox>
+      )}
+    </div>
+  );
+}
+
 function ComparisonBalances({ record, cases, months }: { record: ReferenceForecastRecord; cases: ReferenceCashCase[]; months: string[] }) {
   const cmp = record.cash.comparison;
   if (!cmp || cmp.excludedAccounts.length === 0) return null;
@@ -371,6 +416,7 @@ export function ReferenceCashForecastSection({ record }: { record: ReferenceFore
       <p className="text-sm text-[var(--text-secondary)]">
         {`起点 ${formatYenInt(record.cash.startBalance)}（${record.baseDate}）。ケースの違いは条件を置き換えた比較で、予測の幅（上限・下限）ではありません。定期預金・現金は含みません。`}
       </p>
+      <AfterWindowNote cases={record.cash.cases} />
       <ComparisonBalances record={record} cases={mainCases} months={months} />
       <HoldByMonth record={record} />
 

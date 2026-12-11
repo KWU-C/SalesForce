@@ -4,6 +4,7 @@ import { SalesforceClient, type SalesforceQueryClient } from "@/services/salesfo
 import {
   getRfBonusMonth,
   getRfPreTaxIncome,
+  getRfWipValued,
   getRfPayrollMonth,
   getRfTrialBs,
   listRfAccountItems,
@@ -101,14 +102,19 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
   const incomeDeals = await listRfDeals(companyId, { type: "income", startIssueDate: `${addMonths(M, -10)}-01` }, names, f);
   const expenseDeals = await listRfDeals(companyId, { type: "expense", startIssueDate: `${addMonths(M, -13)}-01` }, names, f);
 
-  const payrollMonths = [...new Set([...H, M, N, addMonths(N, -12)])];
+  const plan = bonusPlan(M);
+  // 賞与の前年同季・前回の支給月の給与明細(基本給・人数。賞与の見込額と答え合わせの差の分解に使う。2026-12-11 Phase 6)
+  // 答え合わせのバックテスト用: 直近の支給月の前年同季・前月の給与明細(2026-12-11 Phase 6)
+  const paidBonusMonths = [plan.lastMonth, ...(plan.nextMonth <= M ? [plan.nextMonth] : [])];
+  const payrollMonths = [
+    ...new Set([...H, M, N, addMonths(N, -12), plan.prevSameMonth, plan.lastMonth, ...paidBonusMonths.flatMap((m) => [m, addMonths(m, -1), addMonths(m, -12)])]),
+  ];
   const payroll: RfInputs["payroll"] = {};
   for (const m of payrollMonths) payroll[m] = await getRfPayrollMonth(companyId, m, f);
-  const plan = bonusPlan(M);
   const bonus: RfInputs["bonus"] = {};
   // 賞与(7月・12月): 前月〜11か月後の支給月(支払予定)と、直近2回(控除率・会社負担・振込日の元)。2026-12-10
   const bonusMonths = new Set([M, N, plan.nextMonth]);
-  for (let i = -12; i <= 11; i++) {
+  for (let i = -17; i <= 11; i++) {
     const m = addMonths(M, i);
     if (m.endsWith("-07") || m.endsWith("-12")) bonusMonths.add(m);
   }
@@ -145,6 +151,24 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
   const consumptionTaxPayableDeals = payableId ? await listRfDeals(companyId, { type: "expense", startIssueDate: since, accountItemId: payableId }, names, f) : [];
   const consumptionTaxPayableJournals = payableId ? await listRfManualJournals(companyId, { startIssueDate: since, accountItemId: payableId }, names, f) : [];
   const closingJournals = receivedId ? await listRfManualJournals(companyId, { startIssueDate: prevEnd, endIssueDate: prevEnd, accountItemId: receivedId }, names, f) : [];
+  // 法人税等の準備額(2026-12-11 Phase 6): 当期の締まった月までの税引前損益と、過去9期の税引前損益(繰越欠損金の目安)
+  // 答え合わせのバックテスト用: 前々期の納税の取引(予測・準備額の計算には使わない)
+  const olderSince = `${fy - 2}-09-01`;
+  const olderTo = addDays(since, -1);
+  const backtestTax = {
+    since: olderSince,
+    provisionalTaxDeals: provisionalId ? (await listRfDeals(companyId, { type: "expense", startIssueDate: olderSince, endIssueDate: olderTo, accountItemId: provisionalId }, names, f)) : [],
+    consumptionTaxPayableDeals: payableId ? (await listRfDeals(companyId, { type: "expense", startIssueDate: olderSince, endIssueDate: olderTo, accountItemId: payableId }, names, f)) : [],
+    consumptionTaxPayableJournals: payableId ? await listRfManualJournals(companyId, { startIssueDate: olderSince, endIssueDate: olderTo, accountItemId: payableId }, names, f) : [],
+  };
+  const preTaxIncomeByMonth: Record<string, number | null> = {};
+  const wipValuedByMonth: Record<string, boolean | null> = {};
+  for (const m of actualMonthsThrough(addMonths(M, -1))) {
+    preTaxIncomeByMonth[m] = await getRfPreTaxIncome(companyId, fiscalYearOf(m), f, Number(m.slice(5, 7))).catch(() => null);
+    wipValuedByMonth[m] = await getRfWipValued(companyId, fiscalYearOf(m), Number(m.slice(5, 7)), f).catch(() => null);
+  }
+  const priorPreTaxIncomes: Record<string, number | null> = {};
+  for (let y = fy - 9; y <= fy - 1; y++) priorPreTaxIncomes[String(y)] = await getRfPreTaxIncome(companyId, y, f).catch(() => null);
 
   // 法人税等(2026-12-10): 前期の税引前損益(中間申告の要否の目安)と未払法人税等の支払(前期の確定納付)
   const corporatePayableId = idOf("未払法人税等");
@@ -241,7 +265,7 @@ export async function collectReferenceForecastInputs(deps: CollectDeps = {}): Pr
     sfProcesses,
     sfCosts,
     sfCostTermsReadable,
-    reserve: { trialBsByMonth, provisionalTaxDeals, consumptionTaxPayableDeals, consumptionTaxPayableJournals, closingJournals },
+    reserve: { trialBsByMonth, provisionalTaxDeals, consumptionTaxPayableDeals, consumptionTaxPayableJournals, closingJournals, preTaxIncomeByMonth, wipValuedByMonth, priorPreTaxIncomes, taxSince: since, backtestTax },
     corporateTax,
   };
 }

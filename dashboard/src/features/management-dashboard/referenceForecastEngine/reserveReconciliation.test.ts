@@ -1,0 +1,288 @@
+import { describe, expect, it } from "vitest";
+import type { ReferenceForecastRecord, ReferenceScheduledPayment } from "../referenceForecast";
+import { CORPORATE_TAX_RATES, estimateIncomeTax, lossCarryforward } from "./corporateTax";
+import { computePaymentSchedule } from "./paymentSchedule";
+import { computeReserves, RESERVE_METHOD_VERSION } from "./reserve";
+import { actualReserveEvents, backtestReserves, bonusFactors, reconcileReserves } from "./reserveReconciliation";
+import type { RfBonusMonth, RfDeal, RfInputs, RfPayrollMonth, RfWalletTxn } from "./types";
+
+// 値はすべて架空(実データではない)
+let seq = 1;
+const pay = (p: Partial<RfPayrollMonth>): RfPayrollMonth => ({
+  count: 10,
+  fixed: 10,
+  transfer: 1_500_000,
+  expense: 0,
+  calculatedAt: "",
+  workedZero: 0,
+  payDate: "",
+  ...p,
+});
+const bonusSt = (p: Partial<RfBonusMonth>): RfBonusMonth => ({
+  count: 10,
+  fixed: 10,
+  gross: 2_000_000,
+  deductions: 510_000,
+  net: 1_490_000,
+  payDate: "2026-12-10",
+  incomeTax: 200_000,
+  socialEmployee: 300_000,
+  employmentInsurance: 10_000,
+  ...p,
+});
+const deal = (p: Partial<RfDeal>): RfDeal => ({
+  id: seq++,
+  type: "expense",
+  issueDate: "2026-12-07",
+  dueDate: null,
+  amount: 0,
+  dueAmount: 0,
+  partnerId: null,
+  details: [],
+  payments: [],
+  ...p,
+});
+const out = (date: string, amount: number): RfWalletTxn => ({
+  id: seq++,
+  date,
+  amount,
+  description: "ﾌﾘｺﾐ",
+  entrySide: "expense",
+  walletableType: "bank_account",
+  walletableId: 1,
+  status: 2,
+});
+
+function inputs(base: string): RfInputs {
+  return {
+    computedAt: `${base}T12:00:00+09:00`,
+    bankSyncedThrough: base,
+    walletableUpdateRange: { min: null, max: null },
+    baseBalances: { checking: 0, timeDeposit: 0, cash: 0 },
+    partners: new Map(),
+    walletables: [],
+    walletTxns: [],
+    transfers: [],
+    incomeDeals: [],
+    expenseDeals: [
+      // 前回の労働保険(第2期)
+      deal({ issueDate: "2026-11-16", amount: 300_000, details: [{ accountName: "[製]法定福利費", amount: 300_000, description: "労働保険第2期" }], payments: [{ date: "2026-11-16", amount: 300_000, walletableType: "bank_account", walletableId: 1 }] }),
+    ],
+    payroll: {
+      "2026-11": pay({ bonusBase: 2_000_000, employeeBase: 1_800_000, boardRemuneration: 200_000, socialEmployee: 1_000_000, employerShare: 1_050_000, payDate: "2026-11-25" }),
+      "2026-12": pay({ fixed: 0, bonusBase: 2_100_000, employeeBase: 1_900_000, boardRemuneration: 200_000, socialEmployee: 1_000_000, employerShare: 1_050_000, payDate: "2026-12-25" }),
+    },
+    bonus: { "2026-07": bonusSt({ payDate: "2026-07-10", boardGross: 0, boardPaidCount: 0, boardCount: 1 }), "2026-12": bonusSt({ boardGross: 190_000, boardPaidCount: 1, boardCount: 1 }) },
+    bonusHistory: {},
+    sfProcesses: [],
+    sfCosts: [],
+    reserve: {
+      trialBsByMonth: {},
+      provisionalTaxDeals: ["2026-01-29", "2026-04-28", "2026-07-31"].map((d) =>
+        deal({ issueDate: d, amount: 5_000_000, details: [{ accountName: "仮払税金", amount: 5_000_000, description: "消費税中間納付" }], payments: [{ date: d, amount: 5_000_000, walletableType: "bank_account", walletableId: 1 }] })
+      ),
+      consumptionTaxPayableDeals: [
+        deal({ issueDate: "2026-10-30", amount: 7_000_000, details: [{ accountName: "未払消費税等", amount: 7_000_000, description: "確定申告 消費税" }], payments: [{ date: "2026-10-30", amount: 7_000_000, walletableType: "bank_account", walletableId: 1 }] }),
+      ],
+      consumptionTaxPayableJournals: [],
+      closingJournals: [],
+    },
+    corporateTax: {
+      priorPreTaxIncome: -100_000,
+      payableDeals: [deal({ issueDate: "2026-11-02", amount: 70_000, details: [{ accountName: "未払法人税等", amount: 70_000, description: "法人道府県民税（A県）：20,000（均等割額）\n法人市民税（B市）：50,000（均等割額）" }], payments: [{ date: "2026-11-02", amount: 70_000, walletableType: "bank_account", walletableId: 1 }] })],
+    },
+  };
+}
+
+void out;
+
+// 2026-12-11 Phase 6: 納税・賞与の準備額の精度向上と答え合わせ
+describe("法人税等の概算(corporateTax)", () => {
+  it("課税所得0以下は0円", () => {
+    expect(estimateIncomeTax(0, 12).total).toBe(0);
+    expect(estimateIncomeTax(-5_000_000, 12).total).toBe(0);
+  });
+  it("年1,000万円(12か月)を法定の標準税率で概算する", () => {
+    const t = estimateIncomeTax(10_000_000, 12);
+    expect(t.corporate).toBe(8_000_000 * 0.15 + 2_000_000 * 0.232);
+    expect(t.localCorporate).toBe(Math.floor(t.corporate * CORPORATE_TAX_RATES.localCorporate));
+    expect(t.inhabitant).toBe(Math.floor(t.corporate * 0.07));
+    expect(t.enterprise).toBe(4_000_000 * 0.035 + 4_000_000 * 0.053 + 2_000_000 * 0.07);
+    expect(t.specialEnterprise).toBe(Math.floor(t.enterprise * 0.37));
+    expect(t.total).toBe(t.corporate + t.localCorporate + t.inhabitant + t.enterprise + t.specialEnterprise);
+  });
+  it("年の区分(800万円・400万円)は経過月数で按分する", () => {
+    const t = estimateIncomeTax(10_000_000, 6);
+    expect(t.corporate).toBe(4_000_000 * 0.15 + 6_000_000 * 0.232);
+  });
+  it("繰越欠損金の目安は古い期から損失を積み上げ、利益で使った残り。取得できない期があればそれより前は不明", () => {
+    expect(lossCarryforward({ "2022": -300_000, "2023": 100_000, "2024": -50_000 })).toEqual({ amount: 250_000, fromYears: ["2022", "2024"], unknownBefore: null });
+    expect(lossCarryforward({ "2021": -900_000, "2022": null, "2023": -10_000 })).toEqual({ amount: 10_000, fromYears: ["2023"], unknownBefore: "2022" });
+    expect(lossCarryforward({ "2023": -10_000, "2024": 50_000 }).amount).toBe(0);
+  });
+});
+
+/** 準備額の入力: 基準日 2026-11-20(次回の賞与は12月、前年同季は 2025-12) */
+function reserveInputs(): RfInputs {
+  const inp = inputs("2026-11-20");
+  inp.payroll["2025-12"] = pay({ count: 9, bonusBase: 1_800_000 });
+  inp.payroll["2026-10"] = pay({ bonusBase: 2_000_000, socialEmployee: 1_000_000, employerShare: 1_100_000, employerShareByName: { "雇用保険料(会社負担分)": 50_000 } });
+  inp.bonusHistory = {
+    "2025-12": { payDate: "2025-12-10", gross: 1_800_000, deductions: 400_000, net: 1_400_000 },
+    "2026-07": { payDate: "2026-07-10", gross: 2_000_000, deductions: 510_000, net: 1_490_000 },
+  };
+  delete inp.bonus["2026-12"];
+  inp.reserve.trialBsByMonth = { "2026-09": [], "2026-10": [{ accountName: "未払法人税等", categoryName: "流動負債", closing: 70_000, items: [] }], "2026-11": [] };
+  inp.reserve.preTaxIncomeByMonth = { "2026-09": 1_000_000, "2026-10": 6_000_000 };
+  inp.reserve.wipValuedByMonth = { "2026-09": true, "2026-10": true };
+  inp.reserve.priorPreTaxIncomes = { "2024": -2_000_000, "2025": -100_000 };
+  return inp;
+}
+
+describe("準備額(computeReserves) Phase 6", () => {
+  it("賞与の見込額＝前年同季の支給月数×現在の基本給＋会社負担の社会保険料(雇用保険を除く)。旧方法の額も残す", () => {
+    const inp = reserveInputs();
+    const r = computeReserves(inp, computePaymentSchedule(inp, { base: "2026-11-20", windowEnd: "2026-12-31", payrollOffset: 0, bankOut: [] }));
+    const m = r.monthEndReserve.months.at(-1)!;
+    const p = m.bonus.parts!;
+    expect(p.status).toBe("推計");
+    expect(p.months).toBe(1); // 1,800,000 ÷ 1,800,000
+    expect(p.baseNow).toBe(2_000_000); // 直近(2026-11)の給与明細
+    expect(p.gross).toBe(2_000_000);
+    expect(p.employeeSocial).toBe(300_000); // 前回(7月)の賞与の本人負担率 15%
+    expect(p.employerRate).toBe(1.05); // 2026-11 の会社負担 1,050,000 ÷ 本人 1,000,000
+    expect(p.employerSocial).toBe(315_000);
+    expect(m.bonus.estimate).toBe(2_315_000);
+    expect(p.estimateV1).toBe(1_800_000);
+    expect(r.monthEndReserve.assumptions.join("\n")).toContain(`計算方法の版：${RESERVE_METHOD_VERSION}`);
+  });
+
+  it("法人税等の準備額＝未払法人税等＋均等割(経過月数分)＋所得にかかる税の概算−中間納付。合計に入る", () => {
+    const inp = reserveInputs();
+    const r = computeReserves(inp);
+    const oct = r.monthEndReserve.months.find((x) => x.month === "2026-10")!;
+    const c = oct.corporateTax!;
+    expect(c.payable).toBe(70_000);
+    expect(c.perCapitaAnnual).toBe(70_000); // 前期の確定納付の摘要の「均等割」
+    expect(c.perCapitaAccrued).toBe(Math.floor((70_000 * 2) / 12));
+    expect(c.lossCarryforward).toBe(2_100_000);
+    expect(c.preTaxIncomeMonth).toBe("2026-10");
+    expect(c.incomeTax).toBe(estimateIncomeTax(6_000_000 - 2_100_000, 2).total);
+    expect(c.amount).toBe(c.payable + c.perCapitaAccrued + c.incomeTax);
+    expect(oct.reserveTotal).toBe(oct.consumptionTax.amount + oct.bonus.amount + c.amount);
+  });
+
+  it("所得は経理の月末調整(仕掛品の月末評価)が済んだ最新の月までを使う。済んだ月が無ければ金額未確定", () => {
+    const inp = reserveInputs();
+    inp.reserve.wipValuedByMonth = { "2026-09": true, "2026-10": false };
+    const fc = computeReserves(inp).monthEndReserve.months.at(-1)!.corporateTax!;
+    expect(fc.preTaxIncomeMonth).toBe("2026-09");
+    inp.reserve.wipValuedByMonth = { "2026-09": false, "2026-10": false };
+    const none = computeReserves(inp).monthEndReserve.months.at(-1)!.corporateTax!;
+    expect(none.status).toBe("金額未確定");
+    expect(none.incomeTax).toBe(0);
+  });
+
+  it("予測に置いた(freee未登録の)納税の支払のうち予測の月に払う分は準備額から差し引く(二重に控除しない)", () => {
+    const inp = reserveInputs();
+    const base = computeReserves(inp).monthEndReserve.months.at(-1)!;
+    const placed = {
+      items: [
+        { id: "x1", kind: "法人税等", amount: 50_000, amountStatus: "推計", payDate: "2026-11-30", inForecastMonth: "2026-11" },
+        { id: "x2", kind: "消費税", amount: 100_000, amountStatus: "推計", payDate: "2026-11-30", inForecastMonth: "2026-11" },
+        // 登録済み(freeeの取引)は仮払税金の側で数えるため、ここでは引かない
+        { id: "x3", kind: "消費税", amount: 999_000, amountStatus: "登録済み", payDate: "2026-11-30", inForecastMonth: "2026-11" },
+      ],
+    } as unknown as Parameters<typeof computeReserves>[1];
+    const after = computeReserves(inp, placed).monthEndReserve.months.at(-1)!;
+    expect(after.corporateTax!.interimPaid - base.corporateTax!.interimPaid).toBe(50_000);
+    expect(after.consumptionTax.interimPaid - base.consumptionTax.interimPaid).toBe(100_000);
+  });
+});
+
+describe("答え合わせ(reserveReconciliation)", () => {
+  it("賞与の差を人数・1人あたり基本給・支給月数(経営判断)・会社負担・残りに分け、合計は差と一致する", () => {
+    const f = bonusFactors({ gross: 2_000_000, employerSocial: 300_000, months: 1, base: 2_000_000, count: 10 }, { gross: 2_750_000, employerSocial: 330_000, base: 2_200_000, count: 11 });
+    const sum = f.reduce((s, x) => s + x.amount, 0);
+    expect(sum).toBe(2_750_000 + 330_000 - 2_300_000);
+    expect(f.find((x) => x.label.startsWith("人数"))!.amount).toBe(200_000);
+    expect(f.find((x) => x.label.startsWith("1人あたり"))!.amount).toBe(0);
+    expect(f.find((x) => x.label.startsWith("支給月数"))).toMatchObject({ amount: 550_000, cause: "経営判断・制度変更" });
+    expect(f.find((x) => x.label.startsWith("会社負担"))!.amount).toBe(30_000);
+  });
+
+  /** 架空の過去の記録: 基準日・賞与の見込額だけを持つ */
+  const rec = (id: string, baseDate: string, estimate: number, parts?: Record<string, unknown>): ReferenceForecastRecord =>
+    ({
+      id,
+      baseDate,
+      createdAt: `${baseDate}T10:00:00+09:00`,
+      monthEndReserve: { months: [{ month: baseDate.slice(0, 7), bonus: { estimate, elapsedMonths: 4, spanMonths: 5, amount: 0, ...(parts ? { parts } : {}) } }], assumptions: parts ? [`計算方法の版：${RESERVE_METHOD_VERSION}`] : [] },
+      paymentSchedule: {
+        items: [{ id: "consumptionTaxInterim-2027-01", kind: "消費税", label: "消費税 中間納付（51期 第1回）", payDate: "2027-01-29", amount: 5_000_000, amountStatus: "推計" }],
+      },
+    }) as unknown as ReferenceForecastRecord;
+
+  function paidInputs(): { inp: RfInputs; schedule: ReferenceScheduledPayment[] } {
+    const inp = reserveInputs();
+    inp.bankSyncedThrough = "2027-02-05";
+    inp.bonus["2026-12"] = bonusSt({ gross: 2_200_000, socialEmployee: 330_000 });
+    inp.payroll["2026-12"] = pay({ count: 10, bonusBase: 2_000_000 });
+    inp.reserve.provisionalTaxDeals.push(
+      deal({ issueDate: "2027-01-29", amount: 5_100_000, details: [{ accountName: "仮払税金", amount: 5_100_000, description: "消費税中間納付" }], payments: [{ date: "2027-01-29", amount: 5_100_000, walletableType: "bank_account", walletableId: 1 }] })
+    );
+    const schedule = [
+      { id: "bonusNet-2026-12", kind: "賞与", amountStatus: "支払済み", payDate: "2026-12-07", amount: 1_490_000 },
+      { id: "bonusSocialInsurance-2026-12", kind: "社会保険料", amountStatus: "登録済み", payDate: "2027-02-01", amount: 680_000 },
+    ] as unknown as ReferenceScheduledPayment[];
+    return { inp, schedule };
+  }
+
+  it("実績(freee): 賞与は振込済みの日、会社負担＝登録済みの賞与の社会保険料−本人負担。納税は支払の日", () => {
+    const { inp, schedule } = paidInputs();
+    const ev = actualReserveEvents(inp, schedule, "2027-02-05");
+    const b = ev.find((e) => e.eventId === "bonus:2026-12")!;
+    expect(b.date).toBe("2026-12-07");
+    expect(b.bonus).toMatchObject({ gross: 2_200_000, employerSocial: 350_000, base: 2_000_000, count: 10 });
+    expect(b.amount).toBe(2_550_000);
+    expect(ev.find((e) => e.eventId === "ctax:interim:2027-01-29")!.amount).toBe(5_100_000);
+  });
+
+  it("支払より前の基準日の記録だけを照合し、経営判断の差は推計ロジックの差から除く。IDは支払・記録・照合の版で一意", () => {
+    const { inp, schedule } = paidInputs();
+    const parts = { status: "推計", gross: 2_000_000, employerSocial: 315_000, employeeSocial: 300_000, prevGross: 1_800_000, prevBase: 1_800_000, prevCount: 9, baseNow: 2_000_000, countNow: 10, months: 1, employerRate: 1.05, estimateV1: 1_800_000, basis: "" };
+    const records = [rec("old", "2026-11-16", 1_800_000), rec("new", "2026-12-03", 2_315_000, parts), rec("after", "2026-12-08", 2_315_000, parts)];
+    const r = reconcileReserves(inp, schedule, "2027-02-05", records, "2027-02-05T12:00:00+09:00");
+    const bonus = r.entries.filter((e) => e.eventId === "bonus:2026-12");
+    expect(bonus.map((e) => e.recordId).sort()).toEqual(["new", "old"]); // 12/8 の記録は支払(12/7)より後
+    const nw = bonus.find((e) => e.recordId === "new")!;
+    expect(nw.estimate).toBe(2_315_000);
+    expect(nw.diff).toBe(2_550_000 - 2_315_000);
+    expect(nw.factors.find((f) => f.cause === "経営判断・制度変更")!.amount).toBe(200_000); // 1.0→1.1か月分
+    expect(nw.logicDiff).toBe(nw.diff! - 200_000);
+    expect(nw.recordReserveMethod).toBe(RESERVE_METHOD_VERSION);
+    const old = bonus.find((e) => e.recordId === "old")!;
+    expect(old.recordReserveMethod).toBe("reserve-v1");
+    expect(old.estimate).toBe(1_800_000); // 旧方法は会社負担を含まない
+    expect(Math.abs(nw.logicErrorRate!)).toBeLessThan(Math.abs(old.logicErrorRate!));
+    const tax = r.entries.filter((e) => e.eventId === "ctax:interim:2027-01-29");
+    expect(tax.map((e) => [e.recordId, e.estimate, e.diff])).toEqual([
+      ["old", 5_000_000, 100_000],
+      ["new", 5_000_000, 100_000],
+      ["after", 5_000_000, 100_000],
+    ]);
+    expect(new Set(r.entries.map((e) => e.id)).size).toBe(r.entries.length);
+  });
+
+  it("バックテスト: 賞与は旧方法と現行の方法を、経営判断を除いた誤差率でも比べる。前期の納付がそろわない中間納付は推計しない", () => {
+    const { inp } = paidInputs();
+    inp.payroll["2026-11"] = pay({ count: 10, bonusBase: 2_000_000 });
+    const bt = backtestReserves(inp);
+    const b = bt.find((x) => x.kind === "賞与" && x.target === "2026-12")!;
+    expect(b.estimates.map((x) => x.amount)).toEqual([1_800_000, 2_000_000]);
+    expect(b.estimates[1].logicErrorRate).toBe(0); // 月数の差(経営判断)だけ
+    expect(b.estimates[0].logicErrorRate).toBeCloseTo(200_000 / 2_200_000, 3); // 人数の増加(9→10人)を見込めていない
+    const ct = bt.filter((x) => x.kind === "消費税の中間納付");
+    expect(ct.every((x) => x.estimates[0].amount === null)).toBe(true);
+  });
+});

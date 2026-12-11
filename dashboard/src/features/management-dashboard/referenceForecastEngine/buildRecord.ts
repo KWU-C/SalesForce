@@ -72,7 +72,7 @@ export function buildReferenceForecastRecord(
         }
       : {}),
   };
-  const reserves = computeReserves(inp, cash.paymentSchedule);
+  const reserves = computeReserves(inp, cash.paymentSchedule, { withholdingOther: cash.withholdingOther });
   const { monthEndReserve, paymentReserve } = reserves;
   const warnings = [
     ...reserves.warnings,

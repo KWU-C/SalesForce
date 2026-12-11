@@ -183,6 +183,15 @@ function yenOrNone(v: number): string {
   return v === 0 ? "0円" : yen(v);
 }
 
+/** 賞与の源泉所得税と年末調整の還付の相殺の説明(2026-12-11b〜。それより前の記録には無い) */
+function refundOffsetNote(i: { grossAmount?: number; refundOffset?: { refund: number; salaryWithholding: number; offset: number; fixed: boolean } }): string {
+  const r = i.refundOffset;
+  if (!r || i.grossAmount === undefined) return "";
+  if (!r.fixed)
+    return `［源泉所得税 ${yen(i.grossAmount)}。年末調整の還付 ${yen(r.refund)} は給与明細が未確定のため差し引かない（慎重ケースと同じ。標準ケースの予測は差し引く）］`;
+  return `［源泉所得税 ${yen(i.grossAmount)} − 年末調整の還付の相殺 ${yen(r.offset)}（還付 ${yen(r.refund)} のうち、同じ月に納める給与分の源泉 ${yen(r.salaryWithholding)} を上回る分。確定の給与明細）］`;
+}
+
 function ReserveMonthFormula({ row }: { row: FundComparisonRow }) {
   const m = row.target.month;
   const rm = row.reserveMonth;
@@ -224,7 +233,7 @@ function ReserveMonthFormula({ row }: { row: FundComparisonRow }) {
       <span>{`消費税の準備額 ${yenOrNone(t.amount)} ＝ ${taxTerms.join(" ")}`}</span>
       <span>{`賞与の準備額 ${yenOrNone(b.amount)} ＝ 見込額 ${yen(b.estimate)} × ${b.elapsedMonths}/${b.spanMonths}か月${b.unpaidAfterPayment ? ` ＋ 支給後の未納付分 ${yen(b.unpaidAfterPayment.amount)}` : ""}`}</span>
       {b.unpaidAfterPayment && (
-        <span className="text-xs text-[var(--text-muted)]">{`支給後の未納付分（月末より後に払う。月末の残高には未控除）：${b.unpaidAfterPayment.items.map((i) => `${i.label} ${yen(i.amount)}（${i.payDate}）`).join("・")}`}</span>
+        <span className="text-xs text-[var(--text-muted)]">{`支給後の未納付分（月末より後に払う。月末の残高には未控除）：${b.unpaidAfterPayment.items.map((i) => `${i.label} ${yen(i.amount)}（${i.payDate}）${refundOffsetNote(i)}`).join("・")}`}</span>
       )}
       {b.parts && <span className="text-xs text-[var(--text-muted)]">{`見込額（${b.parts.status}）：${b.parts.basis}`}</span>}
       {rm.corporateTax && <span>{`法人税等の準備額 ${yenOrNone(rm.corporateTax.amount)}（${rm.corporateTax.status}）`}</span>}

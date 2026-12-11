@@ -256,6 +256,58 @@ describe("準備額の二重計上・控除漏れの確認(2026-12-11 最終確�
   });
 });
 
+describe("準備額: 賞与の源泉所得税と年末調整の還付の相殺", () => {
+  // 架空: 12月賞与の源泉 200,000(1月納付)。12月給与の所得税 100,000、毎月の一定額 20,000
+  const setup = (p: Partial<RfPayrollMonth>) => {
+    const inp = inputs("2026-12-20");
+    inp.bonusHistory = { "2025-12": { payDate: "2025-12-10", gross: 1_800_000, deductions: 400_000, net: 1_400_000 }, "2026-07": { payDate: "2026-07-10", gross: 2_000_000, deductions: 510_000, net: 1_490_000 } };
+    inp.payroll["2026-12"] = pay({ payDate: "2026-12-25", incomeTax: 100_000, ...p });
+    const sched = computePaymentSchedule(inp, { base: "2026-12-20", windowEnd: "2027-01-31", payrollOffset: 0, bankOut: [] });
+    const wh = sched.items.find((i) => i.id === "bonusWithholding-2026-12")!;
+    return { inp, sched, wh };
+  };
+  const whItem = (r: ReturnType<typeof computeReserves>) => r.monthEndReserve.months.at(-1)!.bonus.unpaidAfterPayment!.items.find((i) => i.id === "bonusWithholding-2026-12")!;
+
+  it("確定の明細: 還付が給与分の源泉(所得税＋一定額)を上回る分だけ、賞与の源泉から差し引く", () => {
+    const { inp, sched, wh } = setup({ yearEndAdjustment: -250_000 });
+    expect(wh.amount).toBe(200_000);
+    const r = computeReserves(inp, sched, { withholdingOther: 20_000 });
+    const it = whItem(r);
+    expect(it.refundOffset).toEqual({ refund: 250_000, salaryWithholding: 120_000, offset: 130_000, fixed: true });
+    expect(it.grossAmount).toBe(200_000);
+    expect(it.amount).toBe(70_000); // 1月の納付全体 200,000＋120,000−250,000＝70,000 と一致
+    const m = r.monthEndReserve.months.at(-1)!;
+    expect(m.bonus.amount).toBe(m.bonus.unpaidAfterPayment!.amount);
+    expect(m.reserveTotal).toBe(m.consumptionTax.amount + m.bonus.amount + (m.corporateTax?.amount ?? 0));
+  });
+
+  it("還付が納付の合計を上回るときは賞与の源泉が上限(0円)。残りは翌月以降で、準備額をマイナスにしない", () => {
+    const { inp, sched } = setup({ yearEndAdjustment: -500_000 });
+    const it = whItem(computeReserves(inp, sched, { withholdingOther: 20_000 }));
+    expect(it.refundOffset!.offset).toBe(200_000);
+    expect(it.amount).toBe(0);
+  });
+
+  it("還付が給与分の源泉より小さいときは差し引かない", () => {
+    const { inp, sched } = setup({ yearEndAdjustment: -50_000 });
+    expect(whItem(computeReserves(inp, sched, { withholdingOther: 20_000 })).amount).toBe(200_000);
+  });
+
+  it("未確定の明細は差し引かない(慎重ケースと同じ)。還付の額は記録する", () => {
+    const { inp, sched } = setup({ yearEndAdjustment: -250_000, fixed: 3 });
+    const it = whItem(computeReserves(inp, sched, { withholdingOther: 20_000 }));
+    expect(it.refundOffset).toMatchObject({ refund: 250_000, offset: 0, fixed: false });
+    expect(it.amount).toBe(200_000);
+  });
+
+  it("毎月の一定額が無い(資金予測も還付を置かない)・還付が無いときは相殺の情報を付けない", () => {
+    const a = setup({ yearEndAdjustment: -250_000 });
+    expect(whItem(computeReserves(a.inp, a.sched)).refundOffset).toBeUndefined();
+    const b = setup({ yearEndAdjustment: 0 });
+    expect(whItem(computeReserves(b.inp, b.sched, { withholdingOther: 20_000 })).refundOffset).toBeUndefined();
+  });
+});
+
 describe("答え合わせ(reserveReconciliation)", () => {
   it("賞与の差を人数・1人あたり基本給・支給月数(経営判断)・会社負担・残りに分け、合計は差と一致する", () => {
     const f = bonusFactors({ gross: 2_000_000, employerSocial: 300_000, months: 1, base: 2_000_000, count: 10 }, { gross: 2_750_000, employerSocial: 330_000, base: 2_200_000, count: 11 });

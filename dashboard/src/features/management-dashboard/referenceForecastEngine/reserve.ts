@@ -12,7 +12,7 @@ import type { RfInputs, RfTrialBsRow } from "./types";
  * 2026-12-11 Phase 6(ユーザー承認): 賞与の見込額に会社負担の社会保険料を含め、前年同季の支給月数×現在の基本給とする(支給月数の変更＝経営判断は予測しない)。
  * 法人税等の準備額を追加。予測に置いた納税の支払は、同じ月の準備額から差し引く(二重に控除しない)。版は RESERVE_METHOD_VERSION
  */
-export const RESERVE_METHOD_VERSION = "reserve-2026-12-11";
+export const RESERVE_METHOD_VERSION = "reserve-2026-12-11b";
 
 const yen = (v: number) => `${v.toLocaleString("ja-JP")}円`;
 
@@ -75,7 +75,12 @@ function bsValues(rows: RfTrialBsRow[] | undefined) {
   };
 }
 
-export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult): { monthEndReserve: ReferenceMonthEndReserve; paymentReserve: ReferencePaymentReserve; warnings: string[] } {
+export function computeReserves(
+  inp: RfInputs,
+  schedule?: PaymentScheduleResult,
+  /** withholdingOther: 資金予測の源泉所得税(給与分)の毎月の一定額(cashEngine と同じ値。無ければ還付の相殺を準備額に反映しない) */
+  opts: { withholdingOther?: number | null } = {}
+): { monthEndReserve: ReferenceMonthEndReserve; paymentReserve: ReferencePaymentReserve; warnings: string[] } {
   const warnings: string[] = [];
   const M = inp.bankSyncedThrough.slice(0, 7);
   const actualMonths = actualMonthsThrough(addMonths(M, -1));
@@ -115,7 +120,7 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
   const bonusPart = (month: string) => {
     const elapsed = month >= plan.nextMonth || month < accrualFrom ? 0 : monthsBetween(accrualFrom, month);
     const accrued = span > 0 ? Math.floor((bonusEstimate * elapsed) / span) : 0;
-    const unpaid = bonusUnpaidAfterPayment(inp, schedule, month);
+    const unpaid = bonusUnpaidAfterPayment(inp, schedule, month, opts.withholdingOther ?? null);
     return {
       estimate: bonusEstimate,
       elapsedMonths: elapsed,
@@ -163,6 +168,7 @@ export function computeReserves(inp: RfInputs, schedule?: PaymentScheduleResult)
       `消費税：月末までに発生し、まだ納付していない額（未払消費税等＋仮受消費税−仮払消費税−当期の中間納付済み額）を全額留保する。${Number(M.slice(5, 7))}月末（予測）は${Number(lastClosed.slice(5, 7))}月末の値に、${fyTerm - 1}期の年税額${yen(annualTax)}÷12＝${yen(monthlyTax)}を1か月分の発生額として加える（仮定）`,
       `賞与：次回（${nextLabel}）の支給見込額${yen(bonusEstimate)}（${bonusParts.basis}）を、前回支給（${lastBonus.payDate ?? "不明"}）の翌月から支給月の前月まで（${Number(accrualFrom.slice(5, 7))}〜${Number(accrualTo.slice(5, 7))}月の${span}か月）均等に積み立てる（仮定）。支給月数の変更（経営判断）は見込まない`,
       `法人税等：${months.at(-1)?.corporateTax?.basis ?? ""}`,
+      "支給済み賞与の源泉所得税は、同じ月に納める給与分の源泉所得税を年末調整の還付が上回る分を差し引く（給与明細が確定したときだけ。未確定の間は差し引かない＝慎重ケースと同じ。標準ケースの資金予測は未確定でも差し引く）",
       "予測に置いた納税の支払（freee未登録の推計の支払）のうち、準備額の月に払うものは準備額から差し引く（残高と準備額で二重に控除しない）",
       `計算方法の版：${RESERVE_METHOD_VERSION}`,
       "賞与引当金（会計上の残高）は準備額に使わない。経理資料（PDF）の引当・準備の額は転記しない",
@@ -400,6 +406,51 @@ function settledOrPlacedIn(deals: RfInputs["expenseDeals"], account: string, aft
   return s;
 }
 
+type UnpaidItem = {
+  id: string;
+  label: string;
+  payDate: string;
+  amount: number;
+  status: string;
+  grossAmount?: number;
+  refundOffset?: WithholdingRefundOffset;
+};
+
+export type WithholdingRefundOffset = {
+  /** 年末調整の還付(正の値) */
+  refund: number;
+  /** 同じ月に納める給与分の源泉所得税(明細の所得税＋毎月の一定額) */
+  salaryWithholding: number;
+  /** 賞与の源泉所得税から差し引く額(確定の明細のときだけ。未確定は0) */
+  offset: number;
+  fixed: boolean;
+};
+
+/**
+ * 年末調整の還付と、支給済み賞与の源泉所得税の相殺(2026-12-11)。資金予測(cashEngine)と同じ式:
+ * 給与分の納付額＝所得税＋年末調整の過不足＋一定額。負なら(還付が上回る)その分を同じ月に納める賞与の源泉所得税から差し引く
+ * (賞与の源泉を上限。残りは翌月以降の納付から差し引き、準備額にも予測にも入れない)。
+ * 準備額は1つの値なので、給与明細が確定したときだけ反映する(未確定は慎重ケースと同じく相殺しない。標準ケースの予測は未確定でも相殺)。
+ * 還付は給与の支給(月末まで)で支払済みであること、賞与の源泉を給与分と同じ月に納めることが条件
+ */
+function withholdingRefundOffset(
+  inp: RfInputs,
+  bonusMonth: string,
+  payDate: string,
+  bonusWithholding: number,
+  end: string,
+  withholdingOther: number | null
+): WithholdingRefundOffset | null {
+  const p = inp.payroll[bonusMonth];
+  const adj = p?.yearEndAdjustment ?? 0;
+  if (!p || adj >= 0 || p.incomeTax === undefined || withholdingOther === null) return null;
+  if (!p.payDate || p.payDate > end || payDate.slice(0, 7) !== addMonths(bonusMonth, 1)) return null;
+  const fixed = p.count > 0 && p.fixed === p.count;
+  const salaryWithholding = p.incomeTax + withholdingOther;
+  const offset = fixed ? Math.min(bonusWithholding, Math.max(0, -(salaryWithholding + adj))) : 0;
+  return { refund: -adj, salaryWithholding, offset, fixed };
+}
+
 /**
  * 賞与の支給後、月末に未納付の源泉所得税・社会保険料(本人負担＋会社負担)。2026-12-11 最終確認。
  * 支給後は積立(見込額)が0円になるが、預り分・会社負担はまだ払っていないため、支払日が月末より後のものを準備額に残す
@@ -408,10 +459,11 @@ function settledOrPlacedIn(deals: RfInputs["expenseDeals"], account: string, aft
 function bonusUnpaidAfterPayment(
   inp: RfInputs,
   schedule: PaymentScheduleResult | undefined,
-  month: string
-): { amount: number; items: { id: string; label: string; payDate: string; amount: number; status: string }[] } {
+  month: string,
+  withholdingOther: number | null
+): { amount: number; items: UnpaidItem[] } {
   const end = lastDayOfMonth(month);
-  const items: { id: string; label: string; payDate: string; amount: number; status: string }[] = [];
+  const items: UnpaidItem[] = [];
   for (const i of schedule?.items ?? []) {
     const m = i.id.match(/^bonus(Withholding|SocialInsurance)-(\d{4}-\d{2})$/);
     if (!m || i.amount === null || i.amount <= 0) continue;
@@ -420,7 +472,15 @@ function bonusUnpaidAfterPayment(
     const netPaid = (schedule?.items ?? []).find((x) => x.id === `bonusNet-${bm}`)?.payDate ?? inp.bonusHistory[bm]?.payDate ?? null;
     if (!netPaid || netPaid > end) continue;
     if (i.payDate <= end) continue;
-    items.push({ id: i.id, label: i.label, payDate: i.payDate, amount: i.amount, status: i.amountStatus });
+    const refundOffset = m[1] === "Withholding" ? withholdingRefundOffset(inp, bm, i.payDate, i.amount, end, withholdingOther) : null;
+    items.push({
+      id: i.id,
+      label: i.label,
+      payDate: i.payDate,
+      amount: i.amount - (refundOffset?.offset ?? 0),
+      status: i.amountStatus,
+      ...(refundOffset ? { grossAmount: i.amount, refundOffset } : {}),
+    });
   }
   return { amount: items.reduce((s, x) => s + x.amount, 0), items };
 }

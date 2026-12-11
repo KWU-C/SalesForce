@@ -147,6 +147,8 @@ export interface CashEngineOutput {
   notes: { basis: string[]; estimates: string[]; limits: string[] };
   /** 人件費・納税の支払予定(2026-12-10) */
   paymentSchedule: PaymentScheduleResult;
+  /** 源泉所得税(給与分)の毎月の一定額(過去の納付と明細の所得税の差の中央値)。源泉所得税の行が見つからなければ null。準備額の還付の相殺に使う */
+  withholdingOther: number | null;
   /** 日別の出来事(標準ケース)。記録には入れず、確認用 */
   dailyStandard: { date: string; amount: number; cat: string; group: string; basis: string; acct: Acct }[];
   /** 経理資料との比較用(2026-12-11 Phase 5)。納税用とみられる口座の基準日の残高。比較用残高＝予測残高−合計 */
@@ -1377,6 +1379,7 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     },
     notes,
     paymentSchedule: schedule,
+    withholdingOther: withholdingLine ? withholdingLine.f!.other : null,
     dailyStandard,
     dailyByCase: mergeDaily(dailyByCaseRaw),
   };

@@ -188,7 +188,20 @@ export interface ReferenceMonthEndReserveMonth {
     /** 見込額の内訳(2026-12-11 Phase 6〜。それより前の記録には無い。見込額＝総支給の見込み＋会社負担の社会保険料) */
     parts?: ReferenceBonusEstimateParts;
     /** 支給後、月末に未納付の源泉所得税・社会保険料(準備額 amount に含む。2026-12-11 最終確認〜) */
-    unpaidAfterPayment?: { amount: number; items: { id: string; label: string; payDate: string; amount: number; status: string }[] };
+    unpaidAfterPayment?: {
+      amount: number;
+      items: {
+        id: string;
+        label: string;
+        payDate: string;
+        amount: number;
+        status: string;
+        /** 相殺前の額(源泉所得税で年末調整の還付があるとき。2026-12-11b〜) */
+        grossAmount?: number;
+        /** 年末調整の還付との相殺(offset は確定の明細のときだけ。amount ＝ grossAmount − offset) */
+        refundOffset?: { refund: number; salaryWithholding: number; offset: number; fixed: boolean };
+      }[];
+    };
   };
   /** 法人税等の準備額(2026-12-11 Phase 6〜。それより前の記録には無く、合計にも入っていない) */
   corporateTax?: ReferenceCorporateTaxReserve;

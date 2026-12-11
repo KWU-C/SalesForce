@@ -10,13 +10,13 @@ const COLUMNS = [
   { key: "operatingProfit", label: "営業利益累計" },
 ] as const;
 
-/** 売上高累計の下の小さい文字の「対目標」。目標の無い期は出さない */
+/** 売上高累計の下の小さい文字の対目標の数字(括弧なし)。「対目標」の文字は区分(実績・予測)の下に出す。目標の無い期は出さない */
 function VsTarget({ row }: { row: SummaryRow }) {
   if (row.revenueTarget === null) return null;
   const v = row.revenueVsTarget;
   return (
     <span className={`block text-xs font-normal ${v !== null && v < 0 ? "text-[var(--status-serious)]" : "text-[var(--text-secondary)]"}`}>
-      {`対目標（${v === null ? "未計算" : signed(v)}）`}
+      {v === null ? "未計算" : signed(v)}
     </span>
   );
 }
@@ -59,7 +59,11 @@ export function ManagementSummaryTable({ rows, basisNote, action }: { rows: Summ
                 <th scope="row" className={`${td} font-semibold`}>
                   {r.periodLabel}
                 </th>
-                <td className={`${td} ${r.kind === "actual" ? "text-[var(--text-secondary)]" : "text-[var(--status-critical)]"}`}>{r.kind === "actual" ? "実績" : "予測"}</td>
+                <td className={`${td} ${r.kind === "actual" ? "text-[var(--text-secondary)]" : "text-[var(--status-critical)]"}`}>
+                  {r.kind === "actual" ? "実績" : "予測"}
+                  {/* 「対目標」の文字は区分の下に、実績と同じ文字色で(2026-12-11、ユーザー指定) */}
+                  {r.revenueTarget !== null && <span className="block text-xs font-normal text-[var(--text-secondary)]">対目標</span>}
+                </td>
                 {r.kind === "forecast"
                   ? COLUMNS.map((c) => (
                       <td key={c.key} className={`${td} text-[var(--text-muted)]`}>

@@ -396,6 +396,67 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
   })();
   const withholdingOther = (line: RecurringLine): number | null => (withholdingLine && withholdingLine.l === line ? withholdingLine.f!.other : null);
 
+  /**
+   * 給与明細・カードの利用明細から金額を算出する定例の出金(2026-12-11 Phase 4)。過去の出金の月合計と明細からの算出額が
+   * 2か月以上一致(1,000円以内。カードは5%以内)する行だけを対象にし、合わない行は過去明細の中央値のまま置く。
+   *   社会保険料: その月の給与明細の本人負担(健康・介護・厚生年金・子ども・子育て支援金)＋会社負担(雇用保険料を除く)。月末の口座振替
+   *   住民税: 前月の給与明細の住民税。10日の納付
+   *   カード: 前月の利用明細(月末締め)の合計。カードへの振替(引落し)と金額がそろうカードだけ
+   */
+  const socialFromPayroll = (m: string): number | undefined => {
+    const p = inp.payroll[m];
+    if (!p || p.socialEmployee === undefined || p.employerShare === undefined || !p.employerShareByName) return undefined;
+    return p.socialEmployee + p.employerShare - (p.employerShareByName["雇用保険料(会社負担分)"] ?? 0);
+  };
+  const residentFromPayroll = (m: string): number | undefined => inp.payroll[addMonths(m, -1)]?.residentTax;
+  const cardWallets = inp.walletables.filter((w) => w.type === "credit_card").map((w) => w.id);
+  const cardUsage = (wid: number, m: string) =>
+    inp.walletTxns.filter((t) => t.walletableId === wid && ym(t.date) === m).reduce((a, t) => a + (t.entrySide === "expense" ? t.amount : -t.amount), 0);
+  /** 月末締め・翌月引落しの型に合うカード(直近3回の振替が前月の利用合計と5%以内) */
+  const monthEndCards = cardWallets.filter((wid) => {
+    const xs = inp.transfers.filter((x) => x.toWalletableId === wid && x.date <= BASE && x.amount >= 10_000).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 3);
+    return xs.length >= 3 && xs.every((x) => Math.abs(cardUsage(wid, addMonths(ym(x.date), -1)) - x.amount) <= x.amount * 0.05);
+  });
+  const cardOfLine = (line: RecurringLine): number | null => {
+    for (const wid of monthEndCards) {
+      const hit = line.txns.filter((t) => inp.transfers.some((x) => x.toWalletableId === wid && x.date === t.date && x.amount === t.amount)).length;
+      if (hit >= 2 && hit * 2 > line.txns.length) return wid;
+    }
+    return null;
+  };
+  const payrollFits = (line: RecurringLine, value: (m: string) => number | undefined): boolean => {
+    if (legacy) return false;
+    let ok = 0;
+    for (const m of line.months) {
+      const v = value(m);
+      if (v === undefined || v <= 0) continue;
+      const sum = line.txns.filter((t) => (line.bucket === "late" && Number(t.date.slice(8, 10)) <= 3 ? addMonths(ym(t.date), -1) : ym(t.date)) === m).reduce((a, t) => a + t.amount, 0);
+      if (Math.abs(sum - v) > 1_000) return false;
+      ok += 1;
+    }
+    return ok >= 2;
+  };
+  type StatementLine = { kind: "社会保険料" | "住民税" | "カード"; value: (nominal: string) => { amount: number; fixed: boolean; closed: boolean } | null };
+  const statementLineCache = new Map<RecurringLine, StatementLine | null>();
+  const statementLine = (line: RecurringLine): StatementLine | null => {
+    if (statementLineCache.has(line)) return statementLineCache.get(line) ?? null;
+    const fixed = (m: string) => {
+      const p = inp.payroll[m];
+      return !!p && p.count > 0 && p.fixed === p.count;
+    };
+    let r: StatementLine | null = null;
+    if (!legacy && payrollFits(line, socialFromPayroll))
+      r = { kind: "社会保険料", value: (n) => (socialFromPayroll(n) === undefined ? null : { amount: socialFromPayroll(n)!, fixed: fixed(n), closed: true }) };
+    else if (!legacy && line.bucket === "early" && payrollFits(line, residentFromPayroll))
+      r = { kind: "住民税", value: (n) => (residentFromPayroll(n) === undefined ? null : { amount: residentFromPayroll(n)!, fixed: fixed(addMonths(n, -1)), closed: true }) };
+    else if (!legacy) {
+      const wid = cardOfLine(line);
+      if (wid !== null) r = { kind: "カード", value: (n) => ({ amount: cardUsage(wid, addMonths(n, -1)), fixed: false, closed: lastDayOfMonth(addMonths(n, -1)) <= BASE }) };
+    }
+    statementLineCache.set(line, r);
+    return r;
+  };
+
   // 定期への積立(振替記録、または摘要が積金・定期の出金)
   const tdOut = BANK_OUT.filter((t) => t.date >= histFrom && t.date <= histTo && (isTimeDepositDesc(t) || (hasTransferRecord(t) && inp.transfers.some((x) => x.date === t.date && x.amount === t.amount && x.fromWalletableId === t.walletableId && isTimeDepositWallet(x.toWalletableId)))));
   const tdByKey = new Map<string, { amount: number; months: Set<string>; days: number[] }>();
@@ -820,6 +881,25 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
           whConfidence = fixedSt ? "確定予定" : "最新情報からの算出";
           whBasis = `${fixedSt ? "確定" : "未確定"}の${monthLabel(addMonths(nominal, -1))}給与明細の所得税${man(whSt.incomeTax)}${adj ? `＋年末調整の過不足${man(adj)}` : ""}＋毎月の一定額${man(whOther)}（過去の納付と前月の明細の所得税の差の中央値）${(whSt.yearEndAdjustment ?? 0) !== 0 && adj === 0 ? "。年末調整の還付は明細が未確定のため慎重では見込まない" : ""}`;
         }
+        // 給与明細・カードの利用明細から算出できる行(Phase 4)。未締めのカードは、利用の途中の合計と過去明細の大きい方
+        const sl = whBasis === null ? statementLine(line) : null;
+        const sv = sl ? sl.value(nominal) : null;
+        let slBasis: string | null = null;
+        let slConfidence: Confidence | null = null;
+        if (sl && sv) {
+          if (sl.kind === "カード" && !sv.closed) {
+            if (sv.amount > amount) {
+              slBasis = `${monthLabel(addMonths(nominal, -1))}のカードの利用（${mdLabel(BASE)}までの途中の合計）${man(sv.amount)}が過去明細より大きいため利用の合計`;
+              amount = sv.amount;
+              slConfidence = "最新情報からの算出";
+            }
+          } else {
+            const label = sl.kind === "社会保険料" ? `${monthLabel(nominal)}給与明細の社会保険料（本人＋会社負担、雇用保険料を除く）` : sl.kind === "住民税" ? `${monthLabel(addMonths(nominal, -1))}給与明細の住民税` : `${monthLabel(addMonths(nominal, -1))}のカードの利用明細の合計（月末締め）`;
+            slBasis = `${label}${sv.fixed ? "（確定）" : sl.kind === "カード" ? "" : "（未確定）"}${man(sv.amount)}`;
+            amount = sv.amount;
+            slConfidence = sv.fixed ? "確定予定" : "最新情報からの算出";
+          }
+        }
         const social = isSocialLine(line);
         // 登録済みの支払と重ねない: 1件で同額に近い、または同じ分類の合計が同額に近い(借入返済の複数口など)
         const near = regNear(date);
@@ -882,6 +962,17 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
               });
             if (-amount > offset) rec[`withholdingRefundCarry_${nominal}`] = { notOffset: -amount - offset, note: "相殺しきれない還付は翌月以降の納付から差し引く(予測には入れない)" };
           }
+          continue;
+        }
+        if (slBasis !== null && sl) {
+          const cat = sl.kind === "社会保険料" ? "出金:社会保険料(給与明細から算出)" : sl.kind === "住民税" ? "出金:住民税(給与明細から算出)" : "出金:カードの引落し(利用明細から算出)";
+          ev(date, -amount, cat, "推計・仮定", `${slBasis}（過去の出金と明細の算出額が一致する行）`, "当座普通", null, {
+            confidence: slConfidence ?? "最新情報からの算出",
+            ids: [`recurring:${line.key}:${line.bucket}:${nominal}`, `${sl.kind}:${nominal}`],
+            type: sl.kind,
+            period: nominal,
+            unique: true,
+          });
           continue;
         }
         ev(date, -amount, "出金:定例(過去の銀行明細)", "過去明細(定例)", `過去明細(直近3か月のうち${line.months.length}か月にある出金の${k === "慎重" ? "中央値と直近の月の大きい方" : "中央値"}、${line.label})`, "当座普通", null, {

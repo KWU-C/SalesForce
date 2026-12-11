@@ -398,11 +398,11 @@ export async function getRfPayrollMonth(companyId: number, ym: string, deps: For
   };
 }
 
-/** 会社負担の名前ごとの合計(明細の employer_share_deductions。無ければ空) */
+/** 会社負担の名前ごとの合計(明細の deductions_employer_share。無ければ空) */
 function employerShareByName(rows: Record<string, unknown>[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of rows) {
-    const ds = Array.isArray(r.employer_share_deductions) ? (r.employer_share_deductions as { name?: unknown; amount?: unknown }[]) : [];
+    const ds = Array.isArray(r.deductions_employer_share) ? (r.deductions_employer_share as { name?: unknown; amount?: unknown }[]) : [];
     for (const d of ds) {
       const n = String(d.name ?? "");
       if (n) out[n] = (out[n] ?? 0) + num(d.amount);

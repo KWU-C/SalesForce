@@ -369,3 +369,22 @@ describe("Salesforce・給与明細からの算出(2026-12-11 Phase 3、金額�
     expect(sk.some((x) => x.case === "standard" && x.label.includes("手形") && x.amount === 444_000)).toBe(true);
   });
 });
+
+describe("給与明細・カードの利用明細からの算出(2026-12-11 Phase 4、金額は架空)", () => {
+  const si = (total: number) => ({ socialEmployee: total / 2, employerShare: total / 2 + 10_000, employerShareByName: { "雇用保険料(会社負担分)": 10_000 } });
+  it("過去の引落しと給与明細の算出額が一致する社会保険料の行は、その月の給与明細から算出する", () => {
+    const inp = inputs();
+    for (const m of ["2026-08", "2026-09", "2026-10"]) inp.payroll[m] = { ...inp.payroll[m]!, ...si(2_000_000) };
+    inp.payroll["2026-11"] = { ...inp.payroll["2026-11"]!, ...si(1_900_000) };
+    const o = computeCash(inp, []);
+    const ev = o.dailyStandard.filter((e) => e.cat === "出金:社会保険料(給与明細から算出)" && e.date === "2026-11-30");
+    expect(ev.map((e) => e.amount)).toEqual([-1_900_000]);
+  });
+
+  it("算出額と過去の引落しが合わない行は過去明細のまま置く", () => {
+    const inp = inputs();
+    for (const m of ["2026-08", "2026-09", "2026-10", "2026-11"]) inp.payroll[m] = { ...inp.payroll[m]!, ...si(1_500_000) };
+    const o = computeCash(inp, []);
+    expect(o.dailyStandard.some((e) => e.cat === "出金:社会保険料(給与明細から算出)")).toBe(false);
+  });
+});

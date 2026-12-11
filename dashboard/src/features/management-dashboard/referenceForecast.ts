@@ -74,6 +74,8 @@ export interface ReferenceForecastRecord {
     startCash: number;
     cases: ReferenceCashCase[];
     dec31Receipts: { sfAdded: number; sfAddedStandardKinds: number; freeeUnsettled: number };
+    /** 経理資料との比較用(2026-12-11〜)。比較用残高＝予測残高−total(納税用とみられる口座の基準日の残高) */
+    comparison?: { excludedAccounts: { name: string; balanceAtBase: number }[]; total: number; rule: string };
     checks: {
       ownTransfers: Record<string, number>;
       excludedFromBulk: { case: string; month: string; class: string; amount: number }[];
@@ -91,6 +93,9 @@ export interface ReferenceForecastRecord {
     byClass: { label: string; count: number; amount: number }[];
     ambiguous: { class: string; reason: string; count: number; amount: number }[];
     freeeUnmatchedUnsettled: { count: number; amount: number };
+    /** 照合保留の入金予定月別・理由別(2026-12-11〜) */
+    holdByMonth?: { month: string; count: number; amount: number }[];
+    holdByMonthReason?: { month: string; class: string; reason: string; count: number; amount: number }[];
   };
   pl: { scenarios: ReferencePlScenario[] };
   notes: { basis: string[]; estimates: string[]; limits: string[] };
@@ -284,7 +289,7 @@ const REFERENCE_FORECAST_DEV_DATABASE_ID = "dashboard-dev";
  * 参考予測の計算方法の版(2026-11-19、2026-12-10 人件費・納税の支払予定を追加、2026-12-11 支払日が推計の支払予定を「推計・仮定」に区分・未処理の積金満期を記録)。資金予測・入金照合・準備額・支払見込額の計算方法を変えたら上げる。
  * 来月の予実照合で、どの方法で計算した記録かを確かめるために記録に保存する
  */
-export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-12-11b";
+export const REFERENCE_FORECAST_ENGINE_VERSION = "reference-forecast-engine-2026-12-11-accuracy";
 
 /** 保存前の検査。形が崩れた記録・金額でない値・取引先名らしき項目を持つ記録は保存しない */
 export function validateReferenceForecastRecord(value: unknown): string[] {

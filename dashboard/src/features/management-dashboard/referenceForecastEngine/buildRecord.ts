@@ -93,6 +93,7 @@ export function buildReferenceForecastRecord(
       startCash: cash.startBalances.cash,
       cases: cash.cases,
       dec31Receipts: cash.dec31Receipts,
+      comparison: cash.comparison,
       checks: cash.checks as ReferenceForecastRecord["cash"]["checks"],
     },
     matching: summary,

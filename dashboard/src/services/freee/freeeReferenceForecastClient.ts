@@ -110,17 +110,19 @@ export interface RfWalletable {
   type: string;
   /** freeeの口座の最終更新日(銀行との同期日の目安) */
   updateDate: string | null;
+  /** freeeに登録済みの明細の残高(last_balance。2026-12-11〜。取得していない記録・入力では undefined) */
+  lastBalance?: number | null;
 }
 
 export async function listRfWalletables(companyId: number, deps: ForecastClientDeps = {}): Promise<RfWalletable[]> {
-  const data = await freeeRead<{ walletables: { id: number; name: string; type: string; update_date?: string | null }[] }>(
+  const data = await freeeRead<{ walletables: { id: number; name: string; type: string; update_date?: string | null; last_balance?: number | null }[] }>(
     "walletables",
     ACCOUNTING_BASE_URL,
     "/api/1/walletables",
-    { company_id: companyId },
+    { company_id: companyId, with_balance: "true" },
     deps
   );
-  return data.walletables.map((w) => ({ id: w.id, name: w.name, type: w.type, updateDate: w.update_date ?? null }));
+  return data.walletables.map((w) => ({ id: w.id, name: w.name, type: w.type, updateDate: w.update_date ?? null, lastBalance: typeof w.last_balance === "number" ? w.last_balance : null }));
 }
 
 export interface RfDeal {

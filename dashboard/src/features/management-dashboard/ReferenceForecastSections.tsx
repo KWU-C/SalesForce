@@ -125,6 +125,110 @@ function MissingOutflows({ c }: { c: ReferenceCashCase }) {
   );
 }
 
+/** 経理資料との比較用残高(2026-12-11 Phase 5)。予測残高から納税用とみられる口座の基準日の残高を一律に引いた参考値 */
+function ComparisonBalances({ record, cases, months }: { record: ReferenceForecastRecord; cases: ReferenceCashCase[]; months: string[] }) {
+  const cmp = record.cash.comparison;
+  if (!cmp || cmp.excludedAccounts.length === 0) return null;
+  const v = (n: number) => formatYenInt(n - cmp.total).replace(/円$/, "");
+  return (
+    <div className="flex flex-col gap-1">
+      <SubHeading>経理資料との比較用残高（参考）</SubHeading>
+      <div className="overflow-x-auto">
+        <table className="min-w-full text-sm">
+          <thead>
+            <tr className="border-b border-[var(--border-hairline)]">
+              <th className={thLeft}>ケース</th>
+              {months.map((m) => (
+                <th key={`ce-${m}`} className={th}>{`${monthLabel(m)}末`}</th>
+              ))}
+              {months.map((m) => (
+                <th key={`cl-${m}`} className={th}>{`${monthLabel(m)}の日末最低`}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {cases.map((c) => (
+              <tr key={`c-${c.id}`} className="border-b border-[var(--gridline)]">
+                <td className={tdLeft}>{c.label}</td>
+                {c.months.map((m) => (
+                  <td key={`ce-${m.month}`} className={td}>
+                    {v(m.end)}
+                  </td>
+                ))}
+                {c.months.map((m) => (
+                  <td key={`cl-${m.month}`} className={td}>
+                    {`${v(m.minEndOfDay.amount)}（${formatMonthDay(m.minEndOfDay.date)}）`}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-[var(--text-muted)]">
+        {`上の予測から ${cmp.excludedAccounts.map((a) => `${a.name}（基準日の残高 ${formatYenInt(a.balanceAtBase)}）`).join("・")} を差し引いた値。${cmp.rule}。経理資料と比べるための参考で、経理資料に合わせる補正ではありません。`}
+      </p>
+    </div>
+  );
+}
+
+/** 照合保留(予測に加えていない入金予定)の入金予定月別・理由別(2026-12-11 Phase 5) */
+function HoldByMonth({ record }: { record: ReferenceForecastRecord }) {
+  const m = record.matching;
+  if (!m.holdByMonth || m.holdByMonth.length === 0) return null;
+  const total = m.holdByMonth.reduce((a, x) => a + x.amount, 0);
+  return (
+    <DetailsBox summary={`照合保留（予測に加えていない入金予定）：${m.holdByMonth.reduce((a, x) => a + x.count, 0)}件・${formatYenInt(total)}（入金予定月別・理由別）`}>
+      <div className="overflow-x-auto">
+        <table className="min-w-full text-xs">
+          <thead>
+            <tr className="border-b border-[var(--border-hairline)]">
+              <th className={thLeft}>入金予定月</th>
+              <th className={th}>件数</th>
+              <th className={th}>税込</th>
+            </tr>
+          </thead>
+          <tbody>
+            {m.holdByMonth.map((x) => (
+              <tr key={`hm-${x.month}`} className="border-t border-[var(--gridline)]">
+                <td className={tdLeft}>{monthLabel(x.month)}</td>
+                <td className={td}>{x.count}</td>
+                <td className={td}>{formatYenInt(x.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <SubHeading>理由別（1件が複数の理由に入ることがあります）</SubHeading>
+      <div className="overflow-x-auto">
+        <table className="min-w-full text-xs">
+          <thead>
+            <tr className="border-b border-[var(--border-hairline)]">
+              <th className={thLeft}>入金予定月</th>
+              <th className={thLeft}>判定</th>
+              <th className={thLeft}>理由</th>
+              <th className={th}>件数</th>
+              <th className={th}>税込</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(m.holdByMonthReason ?? []).map((x) => (
+              <tr key={`hr-${x.month}-${x.class}-${x.reason}`} className="border-t border-[var(--gridline)]">
+                <td className={tdLeft}>{monthLabel(x.month)}</td>
+                <td className={tdLeft}>{x.class}</td>
+                <td className={tdLeft}>{x.reason}</td>
+                <td className={td}>{x.count}</td>
+                <td className={td}>{formatYenInt(x.amount)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-[var(--text-muted)]">照合保留はfreeeとSalesforceの対応を確定できないため、どのケースの予測残高にも入れていません（入金されれば残高は増える側）。</p>
+    </DetailsBox>
+  );
+}
+
 /** 確度の表示順(採用順位。2026-12-11) */
 const CONFIDENCE_ROWS = ["確定実績", "確定予定", "最新情報からの算出", "SF予定情報", "過去実績による推計"] as const;
 
@@ -267,6 +371,8 @@ export function ReferenceCashForecastSection({ record }: { record: ReferenceFore
       <p className="text-sm text-[var(--text-secondary)]">
         {`起点 ${formatYenInt(record.cash.startBalance)}（${record.baseDate}）。ケースの違いは条件を置き換えた比較で、予測の幅（上限・下限）ではありません。定期預金・現金は含みません。`}
       </p>
+      <ComparisonBalances record={record} cases={mainCases} months={months} />
+      <HoldByMonth record={record} />
 
       <DetailsBox summary="根拠・推計・限界">
         <SubHeading>根拠</SubHeading>

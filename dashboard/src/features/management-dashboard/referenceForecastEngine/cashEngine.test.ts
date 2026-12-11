@@ -388,3 +388,28 @@ describe("給与明細・カードの利用明細からの算出(2026-12-11 Phas
     expect(o.dailyStandard.some((e) => e.cat === "出金:社会保険料(給与明細から算出)")).toBe(false);
   });
 });
+
+describe("経理資料との比較用残高(2026-12-11 Phase 5、金額は架空)", () => {
+  it("入金が自社の振替だけで出金が税金だけの口座を納税用とみなし、基準日の残高を返す", () => {
+    const inp = inputs();
+    const TAX = 7;
+    inp.walletables = [...inp.walletables.map((w) => ({ ...w, lastBalance: 50_000_000 })), { id: TAX, name: "納税用_テスト", type: "bank_account", updateDate: "2026-11-16", lastBalance: 1_200_000 }];
+    for (const d of ["2026-06-05", "2026-07-06", "2026-08-05"]) {
+      inp.walletTxns.push(txn(d, 400_000, "ｶ)ﾃｽﾄ", "income", TAX));
+      inp.transfers.push({ date: d, amount: 400_000, fromWalletableId: CHECKING, toWalletableId: TAX });
+    }
+    inp.walletTxns.push(txn("2026-07-31", 1_000_000, "ﾌﾘｶｴ", "expense", TAX), txn("2026-11-20", 200_000, "ｶ)ﾃｽﾄ", "income", TAX));
+    inp.transfers.push({ date: "2026-11-20", amount: 200_000, fromWalletableId: CHECKING, toWalletableId: TAX });
+    inp.expenseDeals.push(deal({ type: "expense", amount: 1_000_000, details: [{ accountName: "仮払税金", amount: 1_000_000, description: "" }], payments: [{ date: "2026-07-31", amount: 1_000_000, walletableType: "bank_account", walletableId: TAX }] }));
+    const c = computeCash(inp, []).comparison;
+    // 基準日(11/16)より後の入金 200,000 を戻す
+    expect(c.excludedAccounts).toEqual([{ name: "納税用_テスト", balanceAtBase: 1_000_000 }]);
+    expect(c.total).toBe(1_000_000);
+  });
+
+  it("税金以外の出金がある口座は除かない", () => {
+    const inp = inputs();
+    inp.walletables = inp.walletables.map((w) => ({ ...w, lastBalance: 50_000_000 }));
+    expect(computeCash(inp, []).comparison.excludedAccounts).toEqual([]);
+  });
+});

@@ -91,6 +91,13 @@ const mdLabel = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10)
 const monthLabel = (m: string) => `${Number(m.slice(5, 7))}月`;
 
 const isVendorTxn = (t: RfWalletTxn) => t.description.trim() === "ﾌﾘｺﾐ" || t.description.startsWith("W21");
+export interface CashComparison {
+  /** 除いた口座(名前・基準日の残高)。判定できなければ空 */
+  excludedAccounts: { name: string; balanceAtBase: number }[];
+  total: number;
+  rule: string;
+}
+
 const isTimeDepositDesc = (t: RfWalletTxn) => /ﾂﾐｷﾝ|ﾃｲｷ|定期/.test(t.description);
 
 export interface CashEngineOutput {
@@ -121,6 +128,8 @@ export interface CashEngineOutput {
   paymentSchedule: PaymentScheduleResult;
   /** 日別の出来事(標準ケース)。記録には入れず、確認用 */
   dailyStandard: { date: string; amount: number; cat: string; group: string; basis: string; acct: Acct }[];
+  /** 経理資料との比較用(2026-12-11 Phase 5)。納税用とみられる口座の基準日の残高。比較用残高＝予測残高−合計 */
+  comparison: CashComparison;
   /** 日別の出来事(全ケース)。記録には入れず、改修前後の比較・確認用(2026-12-11) */
   dailyByCase: { id: CaseId; events: { date: string; amount: number; cat: string; group: string; basis: string; acct: Acct; confidence: Confidence }[] }[];
 }
@@ -1222,7 +1231,35 @@ export function computeCash(inp: RfInputs, sfEvents: SfReceiptEvent[], opts: { l
     ],
   };
 
+  // ---------- 経理資料との比較用残高(2026-12-11 Phase 5) ----------
+  // 経理の収支予定表は納税用の口座を含めていない。口座を名前・番号で決め打ちせず、直近12か月の動きが
+  // 「入金は自社の口座からの振替・定期の満期・利息だけ、出金は税金の支払だけ」の預金口座を納税用とみなす。残高はfreeeの明細残高から基準日に戻す
+  const comparison: CashComparison = (() => {
+    const rule = "直近12か月の入金が自社の口座からの振替・定期の満期・利息だけで、出金が税金の支払だけの預金口座を、経理資料と同じ範囲にするため除く（基準日の残高を一律に差し引く。予測期間中の口座の動きは見込まない）";
+    if (legacy) return { excludedAccounts: [], total: 0, rule };
+    const from = addDays(BASE, -365);
+    const out: CashComparison["excludedAccounts"] = [];
+    for (const w of inp.walletables.filter((x) => x.type === "bank_account" && typeof x.lastBalance === "number")) {
+      const ts = inp.walletTxns.filter((t) => t.walletableId === w.id && t.date >= from && t.date <= BASE);
+      const ins = ts.filter((t) => t.entrySide === "income");
+      const outs = ts.filter((t) => t.entrySide === "expense");
+      if (ins.length < 3 || outs.length < 1) continue;
+      const paidBy = (t: RfWalletTxn, deals: RfDeal[]) => deals.find((d) => d.payments.some((p) => p.date === t.date && p.amount === t.amount && p.walletableId === w.id));
+      const inOk = ins.every((t) => isOwnMove(t) || isTimeDepositDesc(t) || paidBy(t, inp.incomeDeals) !== undefined || inp.transfers.some((x) => x.toWalletableId === w.id && x.date === t.date && x.amount === t.amount));
+      const outOk = outs.every((t) => {
+        const d = paidBy(t, inp.expenseDeals);
+        // 税金の支払: 科目がすべて税金(仮払税金・未払消費税等・未払法人税等・租税公課など)
+        return d !== undefined && d.details.length > 0 && d.details.every((x) => x.accountName.includes("税"));
+      });
+      if (!inOk || !outOk) continue;
+      const after = inp.walletTxns.filter((t) => t.walletableId === w.id && t.date > BASE).reduce((a, t) => a + (t.entrySide === "income" ? t.amount : -t.amount), 0);
+      out.push({ name: w.name, balanceAtBase: (w.lastBalance as number) - after });
+    }
+    return { excludedAccounts: out, total: out.reduce((a, x) => a + x.balanceAtBase, 0), rule };
+  })();
+
   return {
+    comparison,
     baseDate: BASE,
     months: [M, N],
     startBalances: inp.baseBalances,

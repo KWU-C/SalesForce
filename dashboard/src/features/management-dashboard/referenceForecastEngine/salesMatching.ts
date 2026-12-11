@@ -23,6 +23,9 @@ export interface MatchingSummary {
   byClass: { label: string; count: number; amount: number }[];
   ambiguous: { class: string; reason: string; count: number; amount: number }[];
   freeeUnmatchedUnsettled: { count: number; amount: number };
+  /** 照合保留(予測に加えていないもの)の入金予定月別の合計と、月・判定・理由別(1件が複数の理由に入ることがある)。2026-12-11〜 */
+  holdByMonth?: { month: string; count: number; amount: number }[];
+  holdByMonthReason?: { month: string; class: string; reason: string; count: number; amount: number }[];
 }
 
 const CORP_WORDS = ["株式会社", "(株)", "有限会社", "一般財団法人", "公益財団法人", "学校法人", "合同会社", " ", "　", "・"];
@@ -189,7 +192,7 @@ export function matchSales(
   });
 
   const events: SfReceiptEvent[] = [];
-  const classes: { cls: string; amt: number; flags: string[] }[] = [];
+  const classes: { cls: string; amt: number; flags: string[]; month: string }[] = [];
   const currentMonthStart = `${baseDate.slice(0, 7)}-01`;
   for (const { x, fs, how, flags } of resolved) {
     let cls: string;
@@ -212,7 +215,7 @@ export function matchSales(
       const laterSame = Fd.some((f) => partnerRel(x.p, f.p) && Math.abs(f.amt - x.amt) <= 1 && f.issue >= `${x.s.slice(0, 7)}-01`);
       events.push({ date: ny, amount: x.amt, kind, billed: x.s, sfId: anon("SF-", x.id), freeeSameAmountLater: laterSame, billToKey: x.p });
     }
-    classes.push({ cls, amt: x.amt, flags });
+    classes.push({ cls, amt: x.amt, flags, month: ny.slice(0, 7) });
   }
 
   const byClass = new Map<string, { count: number; amount: number }>();
@@ -227,6 +230,18 @@ export function matchSales(
     }
   }
   const fun = Fd.filter((f) => !fused.has(f.id) && f.status === "unsettled");
+  // 照合保留の月別・理由別(2026-12-11 Phase 5)。月は入金予定月(Salesforceの入金予定日。空欄・異常なら請求の翌月末)
+  const holdM = new Map<string, { count: number; amount: number }>();
+  const holdMR = new Map<string, { count: number; amount: number }>();
+  for (const c of classes.filter((c) => c.cls.startsWith("判定保留"))) {
+    const a = holdM.get(c.month) ?? { count: 0, amount: 0 };
+    holdM.set(c.month, { count: a.count + 1, amount: a.amount + c.amt });
+    for (const reason of c.flags.length > 0 ? [...new Set(c.flags)] : [c.cls === "判定保留" ? "Salesforceとfreeeの対応を確定できない" : c.cls.replace(/^判定保留\(|\)$/g, "")]) {
+      const key = [c.month, c.cls, reason].join("\u0000");
+      const b = holdMR.get(key) ?? { count: 0, amount: 0 };
+      holdMR.set(key, { count: b.count + 1, amount: b.amount + c.amt });
+    }
+  }
   return {
     events,
     summary: {
@@ -238,6 +253,13 @@ export function matchSales(
           return { class: cls, reason, ...v };
         }),
       freeeUnmatchedUnsettled: { count: fun.length, amount: fun.reduce((s, f) => s + f.dueAmt, 0) },
+      holdByMonth: [...holdM.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([month, v]) => ({ month, ...v })),
+      holdByMonthReason: [...holdMR.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([k, v]) => {
+          const [month, cls, reason] = k.split("\u0000");
+          return { month, class: cls, reason, ...v };
+        }),
     },
   };
 }

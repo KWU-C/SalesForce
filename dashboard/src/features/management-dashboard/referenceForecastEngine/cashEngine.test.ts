@@ -342,3 +342,30 @@ describe("休業日の期日の補正・慎重の外注(2026-12-11 Phase 2、金
     expect(cau).toBeLessThanOrEqual(std);
   });
 });
+
+describe("Salesforce・給与明細からの算出(2026-12-11 Phase 3、金額は架空)", () => {
+  it("源泉所得税(給与分)は前月の給与明細の所得税＋一定額で置き、未確定の年末調整の還付は標準だけに反映する", () => {
+    const inp = inputs();
+    // 毎月9日の納付 = 前月の明細の所得税 + 50,000(別口)
+    inp.walletTxns.push(txn("2026-08-07", 340_000, "PE ｾﾞｲﾑｼﾖ"), txn("2026-09-09", 350_000, "PE ｾﾞｲﾑｼﾖ"), txn("2026-10-09", 360_000, "PE ｾﾞｲﾑｼﾖ"));
+    inp.payroll["2026-08"] = { ...inp.payroll["2026-08"]!, incomeTax: 300_000 };
+    inp.payroll["2026-09"] = { ...inp.payroll["2026-09"]!, incomeTax: 310_000 };
+    inp.payroll["2026-11"] = { ...inp.payroll["2026-11"]!, incomeTax: 320_000, yearEndAdjustment: -500_000 };
+    const o = computeCash(inp, []);
+    const wh = (id: string) => o.dailyByCase.find((c) => c.id === id)!.events.filter((e) => e.cat === "出金:源泉所得税(給与分)" && e.date.startsWith("2026-12"));
+    // 標準: 320,000 − 500,000 + 50,000 < 0 → 納付0(賞与の源泉が無いため相殺もしない)
+    expect(wh("standard")).toEqual([]);
+    // 慎重: 明細が未確定のため還付を見込まず 320,000 + 50,000、納期限前の営業日(12/9)
+    expect(wh("cautious").map((e) => [e.date, e.amount, e.confidence])).toEqual([["2026-12-09", -370_000, "最新情報からの算出"]]);
+    // 元の定例の出金としては置かない(二重にしない)
+    expect(o.dailyByCase.find((c) => c.id === "cautious")!.events.some((e) => e.cat === "出金:定例(過去の銀行明細)" && e.date === "2026-12-09")).toBe(false);
+  });
+
+  it("手形・電子債権の取引先へのSalesforceの入金予定は預金の入金に置かない", () => {
+    const ev: SfReceiptEvent = { date: "2026-12-31", amount: 444_000, kind: "SF補完(空欄)", billed: "2026-11-20", sfId: "SF-n", freeeSameAmountLater: false, billToKey: "電子債権の会社" };
+    const o = computeCash(inputs(), [ev]);
+    expect(o.dailyStandard.some((e) => e.amount === 444_000)).toBe(false);
+    const sk = (o.checks as { dedupe: { skipped: { case: string; label: string; amount: number }[] } }).dedupe.skipped;
+    expect(sk.some((x) => x.case === "standard" && x.label.includes("手形") && x.amount === 444_000)).toBe(true);
+  });
+});

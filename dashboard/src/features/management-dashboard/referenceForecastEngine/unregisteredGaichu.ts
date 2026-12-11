@@ -50,6 +50,8 @@ export type UnregisteredGaichu =
       /** 支払予定日・支払先の支払条件をSalesforceから読めたか(読めないときは freee の支払実績・既定で推定) */
       termsReadable: boolean;
       items: UnregisteredGaichuItem[];
+      /** カード払い・経費精算とみなして銀行振込の支払に置かなかった原価(2026-12-11 Phase 3。カードの引落し・給与の経費精算で計上するため) */
+      excludedNonBank?: { lines: number; amount: number; reason: string }[];
     };
 
 /** 原価の取引か(外注・製造原価・仕入・支払報酬)。福利厚生費などの一般経費は照合に使わない */
@@ -96,10 +98,41 @@ export function computeUnregisteredGaichu(args: {
   if (sfCosts === null) return { month, status: "未取得", amount: null, vendors: null, lines: null, costLines: null, costTotal: null, termsReadable, items: [] };
   const prevM = addMonths(month, -1);
   const nextM = addMonths(month, 1);
+  // カード払い・経費精算の原価は銀行振込の外注として置かない(カードの引落し・給与明細の経費精算と二重にしない)。
+  //   支払先名が「出金(…)」: Salesforceで経費(立替・カード)の原価に使う名前 / freeeの同じ支払先の支払がカードだけ(銀行口座からの支払が無い)
+  const payVia = new Map<string, { card: number; bank: number }>();
+  for (const d of expenseDeals) {
+    const p = normalizeName(partners.get(d.partnerId ?? -1) ?? "");
+    if (!p) continue;
+    const e = payVia.get(p) ?? { card: 0, bank: 0 };
+    for (const x of d.payments) {
+      if (x.walletableType === "credit_card") e.card += 1;
+      else if (x.walletableType === "bank_account") e.bank += 1;
+    }
+    payVia.set(p, e);
+  }
+  const nonBankReason = (vendorName: string): string | null => {
+    if (vendorName.normalize("NFKC").trim().startsWith("出金")) return "支払先が「出金(…)」の原価（経費の立替・カード払い。給与の経費精算・カードの引落しで計上）";
+    const v = normalizeName(vendorName);
+    const e = [...payVia.entries()].find(([p]) => related(p, v))?.[1];
+    if (e && e.card > 0 && e.bank === 0) return "freeeの同じ支払先の支払がカードだけの原価（カードの引落しで計上）";
+    return null;
+  };
+  const excluded = new Map<string, { lines: number; amount: number }>();
   const byVendorMonth = new Map<string, Map<string, RfSfCost[]>>();
   for (const c of sfCosts) {
     const m = (c.purchaseDate ?? "").slice(0, 7);
     if (m !== prevM && m !== month && m !== nextM) continue;
+    const why = nonBankReason(c.vendorName);
+    if (why) {
+      if (m === month) {
+        const e = excluded.get(why) ?? { lines: 0, amount: 0 };
+        e.lines += 1;
+        e.amount += Math.round(c.amountTaxIncluded);
+        excluded.set(why, e);
+      }
+      continue;
+    }
     const v = normalizeName(c.vendorName);
     const mm = byVendorMonth.get(v) ?? new Map<string, RfSfCost[]>();
     mm.set(m, [...(mm.get(m) ?? []), c]);
@@ -210,5 +243,6 @@ export function computeUnregisteredGaichu(args: {
     costTotal,
     termsReadable,
     items,
+    excludedNonBank: [...excluded.entries()].map(([reason, e]) => ({ reason, ...e })),
   };
 }

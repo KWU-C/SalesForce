@@ -15,6 +15,8 @@ export interface SfReceiptEvent {
   sfId: string;
   /** 同じ取引先(部分一致を含む)に、請求月以降の同額のfreee取引がある(移動先の月での二重計上の確認用) */
   freeeSameAmountLater: boolean;
+  /** 請求先の正規化した名前(手形・電子債権の取引先の判定用。2026-12-11。記録には保存しない) */
+  billToKey?: string;
 }
 
 export interface MatchingSummary {
@@ -31,7 +33,7 @@ export function normalizeName(s: string | null | undefined): string {
   return t;
 }
 
-function partnerRel(a: string, b: string): "exact" | "partial" | null {
+export function partnerRel(a: string, b: string): "exact" | "partial" | null {
   if (!a || !b) return null;
   if (a === b) return "exact";
   if (a.includes(b) || b.includes(a)) return "partial";
@@ -208,7 +210,7 @@ export function matchSales(
     }
     if (cls === "Salesforce追加") {
       const laterSame = Fd.some((f) => partnerRel(x.p, f.p) && Math.abs(f.amt - x.amt) <= 1 && f.issue >= `${x.s.slice(0, 7)}-01`);
-      events.push({ date: ny, amount: x.amt, kind, billed: x.s, sfId: anon("SF-", x.id), freeeSameAmountLater: laterSame });
+      events.push({ date: ny, amount: x.amt, kind, billed: x.s, sfId: anon("SF-", x.id), freeeSameAmountLater: laterSame, billToKey: x.p });
     }
     classes.push({ cls, amt: x.amt, flags });
   }

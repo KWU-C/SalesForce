@@ -94,3 +94,12 @@ describe("未登録外注の支払日(推定と根拠)", () => {
     expect(r).toMatchObject({ status: "未取得", amount: null, items: [] });
   });
 });
+
+describe("カード払い・経費精算の原価(2026-12-11 Phase 3)", () => {
+  it("支払先が「出金(…)」の原価と、freeeの支払がカードだけの支払先の原価は銀行振込の外注に置かない", () => {
+    const card: RfDeal = { ...deal(3, "2026-09-30", 11_000, "2026-10-31"), payments: [{ date: "2026-10-31", amount: 11_000, walletableType: "credit_card", walletableId: 50 }] };
+    const r = run([cost("出金(資料代など)", "2026-10-10", 22_000), cost("ガンマ", "2026-10-12", 33_000), cost("デルタ", "2026-10-15", 44_000)], [card]);
+    expect(r.status === "取得" && r.items.map((x) => x.unregistered)).toEqual([44_000]);
+    expect(r.status === "取得" && r.excludedNonBank?.map((x) => x.amount).sort()).toEqual([22_000, 33_000]);
+  });
+});

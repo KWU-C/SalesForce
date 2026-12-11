@@ -293,6 +293,16 @@ export interface RfPayrollMonth {
   socialEmployee?: number;
   /** 社会保険料の会社負担の合計(明細の total_deduction_employer_share) */
   employerShare?: number;
+  /** 源泉所得税(控除の「所得税」)の合計(2026-12-11) */
+  incomeTax?: number;
+  /** 年末調整の過不足(控除の「年末調整…」。還付は負の値)。無ければ 0 */
+  yearEndAdjustment?: number;
+  /** 住民税(控除の「住民税」)の合計 */
+  residentTax?: number;
+  /** 控除の社会保険料の本人負担の内訳(健康・介護・厚生年金・子ども・子育て支援金) */
+  socialEmployeeByName?: Record<string, number>;
+  /** 会社負担の内訳(名前ごと。雇用保険料を含む) */
+  employerShareByName?: Record<string, number>;
 }
 
 /** 賞与明細の月合計 */
@@ -380,7 +390,25 @@ export async function getRfPayrollMonth(companyId: number, ym: string, deps: For
     boardRemuneration: rows.filter((r) => r.is_board_member === true).reduce((s, r) => s + num(r.board_member_remuneration_amount), 0),
     socialEmployee: deductionSum(rows, isSocial),
     employerShare: rows.reduce((s, r) => s + num(r.total_deduction_employer_share), 0),
+    incomeTax: deductionSum(rows, (n) => n === "所得税"),
+    yearEndAdjustment: deductionSum(rows, (n) => n.startsWith("年末調整")),
+    residentTax: deductionSum(rows, (n) => n === "住民税"),
+    socialEmployeeByName: Object.fromEntries(SOCIAL_DEDUCTIONS.map((n) => [n, deductionSum(rows, (x) => x === n)])),
+    employerShareByName: employerShareByName(rows),
   };
+}
+
+/** 会社負担の名前ごとの合計(明細の employer_share_deductions。無ければ空) */
+function employerShareByName(rows: Record<string, unknown>[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of rows) {
+    const ds = Array.isArray(r.employer_share_deductions) ? (r.employer_share_deductions as { name?: unknown; amount?: unknown }[]) : [];
+    for (const d of ds) {
+      const n = String(d.name ?? "");
+      if (n) out[n] = (out[n] ?? 0) + num(d.amount);
+    }
+  }
+  return out;
 }
 
 export async function getRfBonusMonth(companyId: number, ym: string, deps: ForecastClientDeps = {}): Promise<RfBonusMonth | null> {

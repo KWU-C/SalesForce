@@ -13,3 +13,10 @@ data/processed/*
 *.xlsx
 *.xls
 *.csv
+
+# 実データ・調査結果（経理資料・freee/Salesforce の取得データ・給与明細を含む。Gitに含めない、2026-12-11）
+/output/
+# data/ 直下も実データ・ログイン設定を置くため除外する。追跡済みの .gitkeep だけ残す
+/data/*
+!/data/raw/
+!/data/processed/

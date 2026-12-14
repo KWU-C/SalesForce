@@ -13,7 +13,6 @@ import {
   categoryGroup,
   computeFocusClients,
   dealStatus,
-  focusCompletedGrossProfitInCr,
 } from "./focusClients";
 import { FocusVsOtherChart } from "./FocusVsOtherChart";
 import type {
@@ -88,7 +87,8 @@ const FULL_YEAR_NOTE = "通年（当期の請求予定を含む）";
  * CRタブの上部サマリー(ユーザー指示、2026-12-14)。
  * 1段目: CR全体(SalesTarget__cのCR年間目標と、案件のCR=部門で集計した完了粗利)。
  * 2段目: 注力クライアント(担当の所属CRで振り分けた社の目標・完了。会社単位で他CRの案件も含む)。
- * 3段目: その他。目標 = CR年間目標 − 注力クライアント目標、完了 = CRの全案件の完了 − 一覧の社のこのCRの案件の完了。
+ * 3段目: その他。1段目と2段目の引き算(目標 = CR年間目標 − 注力クライアント目標、完了 = CRの完了 − 注力クライアントの完了。
+ * ユーザー確定2026-12-14。例: CR目標100・注力目標60ならその他は40)。
  * 2・3段目は頭を控えてやや小さく出し、その下に注力・その他の目標と完了の棒グラフを置く(sample_1214.png)。
  */
 function CrSummarySection({
@@ -96,18 +96,15 @@ function CrSummarySection({
   crLabel,
   crTarget,
   crCompleted,
-  focusCompletedInCr,
 }: {
   summary: FocusClientSummary;
   crLabel: string;
   crTarget: number | null;
   crCompleted: number | null;
-  /** 一覧の社(全社)の案件のうち、このCRの案件の完了粗利 */
-  focusCompletedInCr: number;
 }) {
   const crRate = achievementRate(crCompleted, crTarget);
   const otherTarget = crTarget ? crTarget - summary.targetGrossProfit : null;
-  const otherCompleted = crCompleted === null ? null : crCompleted - focusCompletedInCr;
+  const otherCompleted = crCompleted === null ? null : crCompleted - summary.completedGrossProfitFullYear;
   const otherRate = otherTarget !== null && otherTarget > 0 ? achievementRate(otherCompleted, otherTarget) : null;
   return (
     <section className="flex flex-col gap-3">
@@ -152,7 +149,7 @@ function CrSummarySection({
             small
             label="完了"
             value={otherCompleted === null ? DASH : formatYen(otherCompleted)}
-            sub={`${crLabel}の全案件から注力クライアントの案件を除く`}
+            sub={`${crLabel}の完了 − 注力クライアントの完了`}
           />
           <Tile
             small
@@ -540,12 +537,6 @@ export function FocusClientsView({
           crLabel={selectedCr}
           crTarget={scopeTargets[selectedCr]}
           crCompleted={scopeCompleted[selectedCr]}
-          focusCompletedInCr={focusCompletedGrossProfitInCr(
-            deals,
-            new Set(masters.map((m) => m.accountId)),
-            selectedCr,
-            fiscalTermDateRange(term)
-          )}
         />
       )}
 

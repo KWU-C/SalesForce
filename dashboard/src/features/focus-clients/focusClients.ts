@@ -336,26 +336,3 @@ export function categoryGroup(category: string): number {
   if (category === "掘り起こし") return 1;
   return 2;
 }
-
-/**
- * 注力クライアント(一覧の全社。注力・掘り起こしとも)の案件のうち、案件のCR(部門)がcrIdのものの
- * 完了粗利の通年合計(請求日が当期内、確度A・受注確定。注力クライアントの完了と同じ基準)。
- * CRタブの「その他」の完了 = そのCRの全案件の完了 − この値(ユーザー指示、2026-12-14)。
- * 担当の所属CRで振り分けた社の会社単位の完了とは違い、他CRの案件は含めず、他CRの担当の社でもこのCRの案件は含める。
- */
-export function focusCompletedGrossProfitInCr(
-  deals: FocusDeal[],
-  accountIds: ReadonlySet<string>,
-  crId: ConcreteCrId,
-  termRange: { start: string; end: string }
-): number {
-  const seen = new Set<string>();
-  let total = 0;
-  for (const deal of deals) {
-    if (seen.has(deal.id)) continue;
-    seen.add(deal.id);
-    if (deal.crId !== crId || !accountIds.has(deal.accountId) || !isConfirmedA(deal)) continue;
-    if (isWithin(deal.invoiceDate, termRange)) total += deal.grossProfit ?? 0;
-  }
-  return total;
-}

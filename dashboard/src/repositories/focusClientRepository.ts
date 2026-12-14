@@ -1,11 +1,14 @@
-import { CONCRETE_CR_IDS, isConcreteCrId } from "@/domain/types";
+import { CONCRETE_CR_IDS, getConcreteCrIdsForTerm, isConcreteCrId } from "@/domain/types";
 import { fiscalTermDateRange } from "@/config/fiscalPeriods";
 import { getSalesforceJwtConfig } from "@/config/salesforce";
 import { SalesforceClient } from "@/services/salesforce/salesforceClient";
 import type { SalesforceQueryClient } from "@/services/salesforce/salesforceClient";
 import { buildFocusAccountsQuery, buildFocusClientDealsQuery } from "@/services/salesforce/focusClientQueries";
-import { buildSalesTargetQuery } from "@/services/salesforce/salesforceQueries";
-import type { FocusClientMaster, FocusDeal, ScopeTargets } from "@/features/focus-clients/focusClients";
+import {
+  buildCompletedGrossProfitByCrQuery,
+  buildSalesTargetQuery,
+} from "@/services/salesforce/salesforceQueries";
+import type { FocusClientMaster, FocusDeal, ScopeCompleted, ScopeTargets } from "@/features/focus-clients/focusClients";
 import { getFocusClientDashboardFields } from "./focusClientMasterRepository";
 import type { FocusClientDashboardFields } from "./focusClientMasterRepository";
 
@@ -93,6 +96,21 @@ export function toScopeTargets(row: SalesTargetRow | undefined): ScopeTargets {
   return result;
 }
 
+type CompletedByCrRow = { crId?: string | null; grossProfit?: number | null };
+
+/**
+ * CR別の完了粗利の集計行をCRごとの値にする。rowsがundefined(取得失敗)なら全CRをnull(「―」表示)、
+ * 取得できて行の無いCRは0円とする
+ */
+export function toScopeCompleted(rows: CompletedByCrRow[] | undefined): ScopeCompleted {
+  const result = {} as ScopeCompleted;
+  for (const crId of CONCRETE_CR_IDS) result[crId] = rows ? 0 : null;
+  for (const row of rows ?? []) {
+    if (isConcreteCrId(row.crId)) result[row.crId] = (result[row.crId] ?? 0) + (row.grossProfit ?? 0);
+  }
+  return result;
+}
+
 function toDeal(row: RawDealRow): FocusDeal | null {
   if (!row.clientAccountId__c) return null;
   return {
@@ -113,7 +131,13 @@ function toDeal(row: RawDealRow): FocusDeal | null {
 }
 
 export type FocusClientsLoadResult =
-  | { ok: true; masters: FocusClientMaster[]; deals: FocusDeal[]; scopeTargets: ScopeTargets }
+  | {
+      ok: true;
+      masters: FocusClientMaster[];
+      deals: FocusDeal[];
+      scopeTargets: ScopeTargets;
+      scopeCompleted: ScopeCompleted;
+    }
   | { ok: false; failed: "master" | "salesforce" };
 
 function logFailure(message: string, error: unknown) {
@@ -146,9 +170,17 @@ export async function getFocusClients(
     return { ok: false, failed: "master" };
   }
   const masters = mergeFocusClients(accountsResult.value, fieldsResult.value, currentTerm);
-  if (masters.length === 0) return { ok: true, masters, deals: [], scopeTargets: toScopeTargets(undefined) };
+  if (masters.length === 0) {
+    return {
+      ok: true,
+      masters,
+      deals: [],
+      scopeTargets: toScopeTargets(undefined),
+      scopeCompleted: toScopeCompleted(undefined),
+    };
+  }
 
-  const [dealsResult, scopeTargetsResult] = await Promise.allSettled([
+  const [dealsResult, scopeTargetsResult, scopeCompletedResult] = await Promise.allSettled([
     queryClient.query<RawDealRow>(
       buildFocusClientDealsQuery(
         masters.map((m) => m.accountId),
@@ -156,6 +188,9 @@ export async function getFocusClients(
       )
     ),
     queryClient.query<SalesTargetRow>(buildSalesTargetQuery(term)),
+    queryClient.query<CompletedByCrRow>(
+      buildCompletedGrossProfitByCrQuery(fiscalTermDateRange(term), getConcreteCrIdsForTerm(term))
+    ),
   ]);
   if (dealsResult.status === "rejected") {
     logFailure(`注力クライアントの案件取得に失敗しました(term=${term})`, dealsResult.reason);
@@ -170,5 +205,13 @@ export async function getFocusClients(
     logFailure(`全社目標の取得に失敗しました(term=${term})`, scopeTargetsResult.reason);
   }
 
-  return { ok: true, masters, deals, scopeTargets };
+  // CR全体の完了粗利もCRタブの参考表示のため、取れなくても画面は出す(「―」表示)
+  let scopeCompleted = toScopeCompleted(undefined);
+  if (scopeCompletedResult.status === "fulfilled") {
+    scopeCompleted = toScopeCompleted(scopeCompletedResult.value);
+  } else {
+    logFailure(`CR別の完了粗利の取得に失敗しました(term=${term})`, scopeCompletedResult.reason);
+  }
+
+  return { ok: true, masters, deals, scopeTargets, scopeCompleted };
 }

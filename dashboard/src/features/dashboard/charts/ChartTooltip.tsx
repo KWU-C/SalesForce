@@ -7,14 +7,17 @@ export function ChartTooltip({
   payload,
   label,
   valueFormatter,
+  headingFormatter = (l) => `${l}月`,
 }: TooltipContentProps & {
   valueFormatter: (v: number) => string;
+  /** 見出しの書式。既定は月別グラフ用の「◯月」 */
+  headingFormatter?: (label: unknown) => string;
 }) {
   if (!active || !payload || payload.length === 0) return null;
 
   return (
     <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-1)] px-3 py-2 text-sm shadow-sm">
-      <p className="mb-1 text-xs text-[var(--text-muted)]">{label}月</p>
+      <p className="mb-1 text-xs text-[var(--text-muted)]">{headingFormatter(label)}</p>
       {payload.map((entry, i) => (
         <div key={i} className="flex items-center gap-2">
           <span

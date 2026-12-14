@@ -2,13 +2,14 @@
 
 import type { CrId } from "@/domain/types";
 
-interface CrTabsProps {
-  crList: { id: CrId; label: string }[];
-  selected: CrId;
-  onSelect: (crId: CrId) => void;
+interface CrTabsProps<T extends string> {
+  crList: { id: T; label: string }[];
+  selected: T;
+  onSelect: (crId: T) => void;
 }
 
-export function CrTabs({ crList, selected, onSelect }: CrTabsProps) {
+/** CR切替タブ。ダッシュボードの「新規」のようにCR以外のタブも並べられるよう、idは文字列型で受ける */
+export function CrTabs<T extends string = CrId>({ crList, selected, onSelect }: CrTabsProps<T>) {
   return (
     <div
       role="tablist"

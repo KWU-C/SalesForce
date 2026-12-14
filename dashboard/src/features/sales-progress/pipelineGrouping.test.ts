@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { PipelineDeal } from "@/domain/types";
-import { groupPipelineDealsByConfidence, sumConfidenceForecastByMonth } from "./pipelineGrouping";
+import {
+  extractNewInquiryDeals,
+  groupPipelineDealsByConfidence,
+  sumConfidenceForecastByMonth,
+} from "./pipelineGrouping";
 
 function deal(overrides: Partial<PipelineDeal>): PipelineDeal {
   return {
@@ -118,5 +122,21 @@ describe("sumConfidenceForecastByMonth", () => {
     ];
 
     expect(sumConfidenceForecastByMonth(deals, term50, "B ").get(10)).toEqual({ grossProfit: 40, sales: 60 });
+  });
+});
+
+describe("extractNewInquiryDeals", () => {
+  it("keeps only confidence C deals in original order", () => {
+    const deals = [
+      deal({ processId: "c2", confidence: "C (新規問い合わせ)" }),
+      deal({ processId: "a", confidence: "A (80～100%)" }),
+      deal({ processId: "d", confidence: "D (引き合い)" }),
+      deal({ processId: "c1", confidence: "C (新規問い合わせ)" }),
+    ];
+    expect(extractNewInquiryDeals(deals).map((d) => d.processId)).toEqual(["c2", "c1"]);
+  });
+
+  it("returns an empty array when there are no C deals", () => {
+    expect(extractNewInquiryDeals([deal({ confidence: "B (50～80%未満)" })])).toEqual([]);
   });
 });

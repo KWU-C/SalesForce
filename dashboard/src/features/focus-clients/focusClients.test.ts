@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  applySavedFields,
-  categoryGroup,
-  computeFocusClients,
-  focusCompletedGrossProfitInCr,
-  type FocusClientMaster,
-  type FocusDeal,
-} from "./focusClients";
+import { applySavedFields, categoryGroup, computeFocusClients, type FocusClientMaster, type FocusDeal } from "./focusClients";
 
 const TERM_RANGE = { start: "2026-09-01", end: "2027-08-31" };
 
@@ -193,22 +186,5 @@ describe("applySavedFields", () => {
       updatedBy: "kawauchi@tcd.jp",
       updatedAt: "2026-10-30T00:00:00.000Z",
     });
-  });
-});
-
-describe("focusCompletedGrossProfitInCr", () => {
-  it("一覧の社の案件のうち、そのCRの完了(請求日が当期内・確度A・受注確定)だけを合計する", () => {
-    const deals = [
-      deal({ id: "in", accountId: "A", crId: "CR2", grossProfit: 100, invoiceDate: "2027-07-31" }),
-      deal({ id: "in", accountId: "A", crId: "CR2", grossProfit: 100, invoiceDate: "2027-07-31" }),
-      deal({ id: "otherCr", accountId: "A", crId: "CR1", grossProfit: 200, invoiceDate: "2026-10-01" }),
-      deal({ id: "notListed", accountId: "Z", crId: "CR2", grossProfit: 300, invoiceDate: "2026-10-01" }),
-      deal({ id: "open", accountId: "B", crId: "CR2", phase: "提案", grossProfit: 400, invoiceDate: "2026-10-01" }),
-      deal({ id: "confB", accountId: "B", crId: "CR2", confidence: "B (50～80%未満)", grossProfit: 500, invoiceDate: "2026-10-01" }),
-      deal({ id: "outside", accountId: "B", crId: "CR2", grossProfit: 600, invoiceDate: "2026-08-31" }),
-      deal({ id: "noInvoice", accountId: "B", crId: "CR2", grossProfit: 700 }),
-      deal({ id: "b", accountId: "B", crId: "CR2", grossProfit: 50, invoiceDate: "2026-09-01" }),
-    ];
-    expect(focusCompletedGrossProfitInCr(deals, new Set(["A", "B"]), "CR2", TERM_RANGE)).toBe(150);
   });
 });

@@ -111,11 +111,11 @@ function CrSummarySection({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Tile label={`${crLabel} 年間目標（粗利）`} value={crTarget ? formatYen(crTarget) : DASH} />
         <Tile
-          label="完了"
+          label="完了（予測含む）"
           value={crCompleted === null ? DASH : formatYen(crCompleted)}
           sub={`${FULL_YEAR_NOTE}・${crLabel}の全案件`}
         />
-        <Tile label="達成率" value={rateText(crRate)} valueClassName={rateClassName(crRate)} sub="完了 ÷ 年間目標" />
+        <Tile label="達成率（予測含む）" value={rateText(crRate)} valueClassName={rateClassName(crRate)} sub="完了 ÷ 年間目標" />
       </div>
       <div className="flex flex-col gap-3 sm:ml-[11%]">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

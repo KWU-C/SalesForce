@@ -74,3 +74,12 @@ export function groupPipelineDealsByConfidence(deals: PipelineDeal[]): PipelineD
         : null,
     }));
 }
+
+/**
+ * 受注確度「C (新規問い合わせ)」の案件だけを取り出す(新規タブ用、ユーザー指示2026-12-14)。
+ * ラベルの括弧内の表記揺れに左右されないよう、他の確度判定と同じく先頭の"C "で判定する。
+ * 並び順は元の配列順を保つ。
+ */
+export function extractNewInquiryDeals(deals: PipelineDeal[]): PipelineDeal[] {
+  return deals.filter((deal) => deal.confidence.startsWith("C "));
+}

@@ -540,7 +540,7 @@ export function FocusClientsView({
         />
       )}
 
-      <section className="flex flex-col gap-2">
+      <section className="mt-[70px] flex flex-col gap-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">注力クライアント一覧</h2>
           <span className="text-xs text-[var(--text-muted)]">

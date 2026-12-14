@@ -83,6 +83,9 @@ export function applySavedFields(current: FocusClientMaster, saved: FocusClientS
 /** 全社(ALL)・CR別の年間目標粗利(SalesTarget__c)。未設定はnull */
 export type ScopeTargets = Record<CrId, number | null>;
 
+/** CR別の完了粗利(通年、当期の請求予定を含む。案件のCR=部門で集計)。取得できなかったときはnull */
+export type ScopeCompleted = Record<ConcreteCrId, number | null>;
+
 export type DealStatus = "open" | "won" | "lost";
 
 /** 注力クライアントの案件1件(Process__c) */

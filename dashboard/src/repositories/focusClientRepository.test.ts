@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SalesforceQueryClient } from "@/services/salesforce/salesforceClient";
 import type { FocusClientDashboardFields } from "./focusClientMasterRepository";
-import { getFocusClients, mergeFocusClients, toScopeTargets } from "./focusClientRepository";
+import { getFocusClients, mergeFocusClients, toScopeCompleted, toScopeTargets } from "./focusClientRepository";
 import type { RawFocusAccountRow } from "./focusClientRepository";
 
 function account(overrides: Partial<RawFocusAccountRow> = {}): RawFocusAccountRow {
@@ -102,9 +102,14 @@ describe("mergeFocusClients", () => {
 });
 
 describe("getFocusClients", () => {
-  function clientReturning(handlers: { accounts?: () => Promise<unknown[]>; deals?: () => Promise<unknown[]> }): SalesforceQueryClient {
+  function clientReturning(handlers: {
+    accounts?: () => Promise<unknown[]>;
+    deals?: () => Promise<unknown[]>;
+    completedByCr?: () => Promise<unknown[]>;
+  }): SalesforceQueryClient {
     return {
       query: async <T,>(soql: string) => {
+        if (soql.includes("GROUP BY bumonna__c")) return (handlers.completedByCr ?? (async () => []))() as Promise<T[]>;
         if (soql.includes("FROM Account")) return (handlers.accounts ?? (async () => [account()]))() as Promise<T[]>;
         if (soql.includes("FROM Process__c")) return (handlers.deals ?? (async () => []))() as Promise<T[]>;
         return [] as T[];
@@ -118,6 +123,24 @@ describe("getFocusClients", () => {
       client: clientReturning({}),
     });
     expect(result).toMatchObject({ ok: true, masters: [{ name: "A社", crId: "CR4", memo: "メモ" }], deals: [] });
+  });
+
+  it("CR別の完了粗利を返し、取得に失敗しても画面は出す(全CRをnull)", async () => {
+    const ok = await getFocusClients(50, 50, {
+      dashboardFields: async () => new Map(),
+      client: clientReturning({ completedByCr: async () => [{ crId: "CR2", grossProfit: 500 }] }),
+    });
+    expect(ok).toMatchObject({ ok: true, scopeCompleted: { CR1: 0, CR2: 500, CR3: 0, CR4: 0 } });
+
+    const failed = await getFocusClients(50, 50, {
+      dashboardFields: async () => new Map(),
+      client: clientReturning({
+        completedByCr: async () => {
+          throw new Error("boom");
+        },
+      }),
+    });
+    expect(failed).toMatchObject({ ok: true, scopeCompleted: { CR1: null, CR2: null, CR3: null, CR4: null } });
   });
 
   it("取引先一覧の取得に失敗したらsalesforceの失敗を返す", async () => {
@@ -153,5 +176,18 @@ describe("toScopeTargets", () => {
       CR4: null,
     });
     expect(toScopeTargets(undefined)).toEqual({ ALL: null, CR1: null, CR2: null, CR3: null, CR4: null });
+  });
+});
+
+describe("toScopeCompleted", () => {
+  it("CRごとに完了粗利を返す。行の無いCRは0、CR以外の部門は無視、取得失敗はnull", () => {
+    expect(
+      toScopeCompleted([
+        { crId: "CR1", grossProfit: 100 },
+        { crId: "CR3", grossProfit: null },
+        { crId: "その他", grossProfit: 999 },
+      ])
+    ).toEqual({ CR1: 100, CR2: 0, CR3: 0, CR4: 0 });
+    expect(toScopeCompleted(undefined)).toEqual({ CR1: null, CR2: null, CR3: null, CR4: null });
   });
 });

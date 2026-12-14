@@ -54,6 +54,24 @@ export function buildCompletedProgressQuery(
     GROUP BY bumonna__c, CALENDAR_MONTH(seikyuubi__c)`;
 }
 
+/**
+ * CR別の完了粗利の通年合計(注力クライアントタブのCRタブで、CRの年間目標と並べる。ユーザー指示2026-12-14)。
+ * 条件は完了進捗(buildCompletedProgressQuery)と同じで、請求日が当期内なら当月より後(請求予定)も含める
+ * (注力クライアントの完了粗利と同じ「通年」の基準)。
+ */
+export function buildCompletedGrossProfitByCrQuery(
+  dateRange: { start: string; end: string },
+  crIds: readonly string[]
+): string {
+  return `SELECT bumonna__c crId, SUM(arari__c) grossProfit
+    FROM Process__c
+    WHERE bumonna__c IN (${crInClause(crIds)})
+      AND juchukakudo__c = 'A (80～100%)'
+      AND ${CONFIRMED_PHASE_CLAUSE}
+      AND seikyuubi__c >= ${dateRange.start} AND seikyuubi__c <= ${dateRange.end}
+    GROUP BY bumonna__c`;
+}
+
 /** 年間目標（SalesTarget__c、事業期ごとに1レコード） */
 /**
  * CR1〜4TargetGrossProfit__cはCR別の目標粗利内訳（任意項目、ユーザー確定2026-09-01）。

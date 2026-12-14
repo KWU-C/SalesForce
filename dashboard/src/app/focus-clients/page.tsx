@@ -80,6 +80,7 @@ export default async function FocusClientsPage({ searchParams }: FocusClientsPag
             masters={loaded.masters}
             deals={loaded.deals}
             scopeTargets={loaded.scopeTargets}
+            scopeCompleted={loaded.scopeCompleted}
             crList={getCrListForTerm(selectedTerm)}
             term={selectedTerm}
             currentMonth={displayMonth}

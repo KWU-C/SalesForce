@@ -86,6 +86,19 @@ export type ScopeTargets = Record<CrId, number | null>;
 /** CR別の完了粗利(通年、当期の請求予定を含む。案件のCR=部門で集計)。取得できなかったときはnull */
 export type ScopeCompleted = Record<ConcreteCrId, number | null>;
 
+/**
+ * 全社の完了粗利 = CR1〜4の完了粗利の合計(営業進捗の全社と同じ考え方。ユーザー指示2026-12-15)。
+ * どれかのCRが取得できていない(null)ときは合計も出さない(null)
+ */
+export function totalScopeCompleted(scopeCompleted: ScopeCompleted): number | null {
+  let total = 0;
+  for (const value of Object.values(scopeCompleted)) {
+    if (value === null) return null;
+    total += value;
+  }
+  return total;
+}
+
 export type DealStatus = "open" | "won" | "lost";
 
 /** 注力クライアントの案件1件(Process__c) */

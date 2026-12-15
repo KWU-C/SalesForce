@@ -13,6 +13,7 @@ import {
   categoryGroup,
   computeFocusClients,
   dealStatus,
+  totalScopeCompleted,
 } from "./focusClients";
 import { FocusVsOtherChart } from "./FocusVsOtherChart";
 import type {
@@ -84,7 +85,8 @@ function achievementRate(actual: number | null, target: number | null): number |
 const FULL_YEAR_NOTE = "通年（当期の請求予定を含む）";
 
 /**
- * CRタブの上部サマリー(ユーザー指示、2026-12-14)。
+ * CRタブ・全社タブの上部サマリー(ユーザー指示、2026-12-14。全社タブも同じ形に揃えた、2026-12-15)。
+ * 全社タブでは1段目が全社の年間目標と、CR1〜4の完了粗利の合計になる(注力クライアントは全社の社)。
  * 1段目: CR全体(SalesTarget__cのCR年間目標と、案件のCR=部門で集計した完了粗利)。
  * 2段目: 注力クライアント(担当の所属CRで振り分けた社の目標・完了。会社単位で他CRの案件も含む)。
  * 3段目: その他。1段目と2段目の引き算(目標 = CR年間目標 − 注力クライアント目標、完了 = CRの完了 − 注力クライアントの完了。
@@ -113,7 +115,7 @@ function CrSummarySection({
         <Tile
           label="完了（予測含む）"
           value={crCompleted === null ? DASH : formatYen(crCompleted)}
-          sub={`${FULL_YEAR_NOTE}・${crLabel}の全案件`}
+          sub={`${FULL_YEAR_NOTE}・${crLabel === "全社" ? "CR1〜4" : crLabel}の全案件`}
         />
         <Tile label="達成率（予測含む）" value={rateText(crRate)} valueClassName={rateClassName(crRate)} sub="完了 ÷ 年間目標" />
       </div>
@@ -168,39 +170,6 @@ function CrSummarySection({
           rate: summary.grossProfitRateFullYear,
         }}
         other={{ label: "その他", target: otherTarget, completed: otherCompleted, rate: otherRate }}
-      />
-    </section>
-  );
-}
-
-/** 上部のサマリー(全社タブ)。完了粗利・目標粗利・達成率の合算3つ(ユーザー指示、2026-10-19) */
-/** 目標粗利の下は全社目標(CRタブではそのCRの目標)と、そのうち注力クライアントの目標粗利が占める割合を出す(ユーザー指示、2026-10-19) */
-function SummarySection({
-  summary,
-  scopeLabel,
-  scopeTarget,
-}: {
-  summary: FocusClientSummary;
-  scopeLabel: string;
-  scopeTarget: number | null;
-}) {
-  return (
-    <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      <Tile label="完了粗利" value={formatYen(summary.completedGrossProfitFullYear)} sub="通年（当期の請求予定を含む）" />
-      <Tile
-        label="目標粗利"
-        value={formatYen(summary.targetGrossProfit)}
-        sub={
-          scopeTarget
-            ? `${scopeLabel}目標 ${formatYen(scopeTarget)} の内${formatPercent((summary.targetGrossProfit / scopeTarget) * 100)}`
-            : `${scopeLabel}目標 ${DASH}`
-        }
-      />
-      <Tile
-        label="達成率"
-        value={rateText(summary.grossProfitRateFullYear)}
-        valueClassName={rateClassName(summary.grossProfitRateFullYear)}
-        sub="目標入力済みの社の完了粗利 ÷ 目標粗利"
       />
     </section>
   );
@@ -529,16 +498,12 @@ export function FocusClientsView({
         </p>
       </div>
 
-      {selectedCr === "ALL" ? (
-        <SummarySection summary={visibleSummary} scopeLabel="全社" scopeTarget={scopeTargets.ALL} />
-      ) : (
-        <CrSummarySection
-          summary={visibleSummary}
-          crLabel={selectedCr}
-          crTarget={scopeTargets[selectedCr]}
-          crCompleted={scopeCompleted[selectedCr]}
-        />
-      )}
+      <CrSummarySection
+        summary={visibleSummary}
+        crLabel={selectedCr === "ALL" ? "全社" : selectedCr}
+        crTarget={scopeTargets[selectedCr]}
+        crCompleted={selectedCr === "ALL" ? totalScopeCompleted(scopeCompleted) : scopeCompleted[selectedCr]}
+      />
 
       <section className="mt-[70px] flex flex-col gap-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { applySavedFields, categoryGroup, computeFocusClients, type FocusClientMaster, type FocusDeal } from "./focusClients";
+import {
+  applySavedFields,
+  categoryGroup,
+  computeFocusClients,
+  totalScopeCompleted,
+  type FocusClientMaster,
+  type FocusDeal,
+} from "./focusClients";
 
 const TERM_RANGE = { start: "2026-09-01", end: "2027-08-31" };
 
@@ -186,5 +193,14 @@ describe("applySavedFields", () => {
       updatedBy: "kawauchi@tcd.jp",
       updatedAt: "2026-10-30T00:00:00.000Z",
     });
+  });
+});
+
+describe("totalScopeCompleted", () => {
+  it("CR1〜4の完了粗利を合計する", () => {
+    expect(totalScopeCompleted({ CR1: 100, CR2: 200, CR3: 0, CR4: 50 })).toBe(350);
+  });
+  it("取得できていないCRがあれば null", () => {
+    expect(totalScopeCompleted({ CR1: 100, CR2: null, CR3: 0, CR4: 50 })).toBeNull();
   });
 });

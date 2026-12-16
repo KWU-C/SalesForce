@@ -81,7 +81,7 @@ export function CumulativeProgressChart({
                 valueFormatter={formatYen}
                 headingFormatter={(m) => (m === 9 ? "9月" : `9月〜${m}月の累計`)}
                 footer={
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-center gap-2">
                     <span className="text-[var(--text-secondary)]">達成率</span>
                     <span className="font-medium tabular-nums text-[var(--text-primary)]">
                       {achievementRateText(props.label)}

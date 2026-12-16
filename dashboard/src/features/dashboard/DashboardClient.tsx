@@ -13,6 +13,7 @@ import { CategoryPieChart } from "@/components/CategoryPieChart";
 import { MonthlyOrderSummaryCard } from "@/components/MonthlyOrderSummaryCard";
 import { PipelineDealsSection } from "@/components/PipelineDealsSection";
 import { NewInquiriesSection } from "@/components/NewInquiriesSection";
+import { CumulativeProgressChart } from "./charts/CumulativeProgressChart";
 import { PeriodComparisonChart } from "./charts/PeriodComparisonChart";
 import { summarizePeriod } from "@/features/sales-progress/aggregate";
 import { buildCategorySlices } from "@/features/sales-progress/categoryChart";
@@ -203,6 +204,23 @@ export function DashboardClient({
             currentColorVar="--series-2"
           />
         </div>
+
+        {effectiveCr === "ALL" && (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <CumulativeProgressChart
+              title="受注累計：今期／前期／目標"
+              current={current.order}
+              previous={current.previousOrder}
+              currentColorVar="--series-1"
+            />
+            <CumulativeProgressChart
+              title="完了累計：今期／前期／目標"
+              current={current.completed}
+              previous={current.previousCompleted}
+              currentColorVar="--series-2"
+            />
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <MonthlyCumulativeTable title="受注" data={current.order} />

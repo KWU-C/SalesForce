@@ -13,7 +13,7 @@ import {
 import type { MonthlyProgress } from "@/domain/types";
 import { buildCumulativeProgress } from "@/features/sales-progress/cumulativeProgress";
 import { useCssVar } from "@/utils/useCssVar";
-import { formatYen } from "@/utils/format";
+import { formatPercent, formatYen } from "@/utils/format";
 import { ChartTooltip } from "./ChartTooltip";
 
 interface CumulativeProgressChartProps {
@@ -45,6 +45,11 @@ export function CumulativeProgressChart({
 
   const data = buildCumulativeProgress(current, previous);
 
+  function achievementRateText(month: unknown): string {
+    const rate = data.find((d) => d.month === month)?.achievementRate ?? null;
+    return rate === null ? "―" : formatPercent(rate);
+  }
+
   return (
     <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-1)] p-4">
       <h3 className="mb-3 text-sm font-medium text-[var(--text-secondary)]">{title}</h3>
@@ -75,6 +80,14 @@ export function CumulativeProgressChart({
                 {...props}
                 valueFormatter={formatYen}
                 headingFormatter={(m) => (m === 9 ? "9月" : `9月〜${m}月の累計`)}
+                footer={
+                  <div className="flex items-center gap-2">
+                    <span className="text-[var(--text-secondary)]">達成率</span>
+                    <span className="font-medium tabular-nums text-[var(--text-primary)]">
+                      {achievementRateText(props.label)}
+                    </span>
+                  </div>
+                }
               />
             )}
           />

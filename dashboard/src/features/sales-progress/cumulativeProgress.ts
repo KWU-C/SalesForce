@@ -9,6 +9,8 @@ export interface CumulativeProgressPoint {
   previous: number | null;
   /** 期首からの粗利目標累計 */
   target: number;
+  /** 達成率(%) = 今期累計 ÷ 目標累計。今期の累計が無い月・目標0円はnull */
+  achievementRate: number | null;
 }
 
 /**
@@ -37,6 +39,9 @@ export function buildCumulativeProgress(
   let target = 0;
   return FISCAL_MONTH_ORDER.map((month, i) => {
     target += current.find((r) => r.month === month)?.targetGrossProfit ?? 0;
-    return { month, current: currentTotals[i], previous: previousTotals[i], target };
+    const currentTotal = currentTotals[i];
+    const achievementRate =
+      currentTotal !== null && target > 0 ? Math.round((currentTotal / target) * 1000) / 10 : null;
+    return { month, current: currentTotal, previous: previousTotals[i], target, achievementRate };
   });
 }

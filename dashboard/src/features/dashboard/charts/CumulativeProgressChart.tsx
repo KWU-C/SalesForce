@@ -50,7 +50,7 @@ export function CumulativeProgressChart({
       <h3 className="mb-3 text-sm font-medium text-[var(--text-secondary)]">{title}</h3>
       <ResponsiveContainer width="100%" height={280}>
         <AreaChart data={data} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
-          <CartesianGrid stroke={gridline} vertical={false} />
+          <CartesianGrid stroke={gridline} />
           <XAxis
             dataKey="month"
             tickFormatter={(m) => `${m}月`}

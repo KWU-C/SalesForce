@@ -29,4 +29,10 @@ describe("buildCumulativeProgress", () => {
     expect(points.slice(0, 4).map((p) => p.current)).toEqual([10, 10, 40, null]);
     expect(points.every((p) => p.previous === null)).toBe(true);
   });
+
+  it("達成率は今期累計÷目標累計(小数1桁)。今期の累計が無い月・目標0円はnull", () => {
+    const points = buildCumulativeProgress(rows([50, 75.55]), []);
+    expect(points.slice(0, 3).map((p) => p.achievementRate)).toEqual([50, 62.8, null]);
+    expect(buildCumulativeProgress(rows([50], 0), [])[0].achievementRate).toBeNull();
+  });
 });

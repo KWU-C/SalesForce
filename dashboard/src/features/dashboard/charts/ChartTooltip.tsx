@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import type { TooltipContentProps } from "recharts";
 
 export function ChartTooltip({
@@ -8,10 +9,13 @@ export function ChartTooltip({
   label,
   valueFormatter,
   headingFormatter = (l) => `${l}月`,
+  footer,
 }: TooltipContentProps & {
   valueFormatter: (v: number) => string;
   /** 見出しの書式。既定は月別グラフ用の「◯月」 */
   headingFormatter?: (label: unknown) => string;
+  /** 系列の下（一番下）に出す補足行 */
+  footer?: ReactNode;
 }) {
   if (!active || !payload || payload.length === 0) return null;
 
@@ -32,6 +36,9 @@ export function ChartTooltip({
           <span className="text-[var(--text-secondary)]">{entry.name}</span>
         </div>
       ))}
+      {footer && (
+        <div className="mt-1 border-t border-[var(--border-hairline)] pt-1">{footer}</div>
+      )}
     </div>
   );
 }

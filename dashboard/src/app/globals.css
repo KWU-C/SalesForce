@@ -16,6 +16,7 @@
   --text-muted: #898781;
   --gridline: #e1e0d9;
   --baseline: #c3c2b7;
+  --current-month-line: #e88f8f; /* light red: グラフの現在月の縦線（ライト・ダーク共通） */
   --border-hairline: rgba(11, 11, 11, 0.1);
   /* セクション見出しの帯用。ライト/ダークどちらでも白文字が読めるよう固定色(テーマで上書きしない) */
   --band-bg: #73716c;

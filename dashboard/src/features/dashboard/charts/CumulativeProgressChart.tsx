@@ -45,7 +45,7 @@ export function CumulativeProgressChart({
   const gridline = useCssVar("--gridline", "#e1e0d9");
   const muted = useCssVar("--text-muted", "#898781");
   const baseline = useCssVar("--baseline", "#c3c2b7");
-  const highlight = useCssVar("--status-serious", "#d03b3b");
+  const highlight = useCssVar("--current-month-line", "#e88f8f");
   const secondary = useCssVar("--text-secondary", "#52514e");
 
   const data = buildCumulativeProgress(current, previous);
@@ -99,7 +99,7 @@ export function CumulativeProgressChart({
           {/* 凡例は既定だと名前順に並ぶため、描画順(目標→前期→今期)のまま表示する */}
           <Legend itemSorter={null} wrapperStyle={{ fontSize: 12, color: secondary }} />
           {highlightMonth !== undefined && (
-            <ReferenceLine x={highlightMonth} stroke={highlight} strokeDasharray="3 3" />
+            <ReferenceLine x={highlightMonth} stroke={highlight} shapeRendering="crispEdges" strokeDasharray="3 3" />
           )}
           <Area
             type="linear"

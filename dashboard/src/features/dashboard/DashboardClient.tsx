@@ -33,6 +33,8 @@ type DashboardTab = CrId | typeof NEW_INQUIRIES_TAB;
 interface DashboardClientProps {
   progressByCr: CrProgress[];
   currentMonth: number;
+  /** 表示中の期が今期か。過去の期では現在月の赤線を出さない */
+  isCurrentTerm: boolean;
   term: number;
   /** データ取得時刻。ヘッダーと同じ値を使い、フッターにも取得元・取得日時を表示する */
   fetchedAt: Date;
@@ -45,6 +47,7 @@ interface DashboardClientProps {
 export function DashboardClient({
   progressByCr,
   currentMonth,
+  isCurrentTerm,
   term,
   fetchedAt,
   dataSourceLabel,
@@ -125,6 +128,8 @@ export function DashboardClient({
   // 当月単月の受注・完了（全タブ共通、ユーザー確定2026-09-14）。累計ではなくその月単体の実績
   const currentMonthOrder = current.order.find((m) => m.month === currentMonth) ?? null;
   const currentMonthCompleted = current.completed.find((m) => m.month === currentMonth) ?? null;
+  // 全社タブの完了グラフ2つで、縦の目盛り線を赤にする月（ユーザー指示2026-12-17）
+  const currentMonthLine = isCurrentTerm ? currentMonth : undefined;
   // 全社タブの当月受注・完了カードに並べるCR別の粗利達成率(ユーザー指示、2026-10-24)。CRはその期の一覧順
   const crRatesFor = (kind: "order" | "completed") =>
     crList
@@ -202,6 +207,7 @@ export function DashboardClient({
             current={current.completed}
             previous={current.previousCompleted}
             currentColorVar="--series-2"
+            highlightMonth={effectiveCr === "ALL" ? currentMonthLine : undefined}
           />
         </div>
 
@@ -218,6 +224,7 @@ export function DashboardClient({
               current={current.completed}
               previous={current.previousCompleted}
               currentColorVar="--series-2"
+              highlightMonth={currentMonthLine}
             />
           </div>
         )}

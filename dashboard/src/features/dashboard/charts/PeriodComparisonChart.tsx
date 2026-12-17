@@ -6,6 +6,7 @@ import {
   ComposedChart,
   Legend,
   Line,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -22,6 +23,8 @@ interface PeriodComparisonChartProps {
   previous: MonthlyProgress[];
   /** 今期バーの色に使うCSS変数名（--series-1=受注, --series-2=完了） */
   currentColorVar: "--series-1" | "--series-2";
+  /** 縦の目盛り線を赤で示す月（現在月）。未指定なら表示しない */
+  highlightMonth?: number;
 }
 
 function yenAxisTick(v: number): string {
@@ -33,6 +36,7 @@ export function PeriodComparisonChart({
   current,
   previous,
   currentColorVar,
+  highlightMonth,
 }: PeriodComparisonChartProps) {
   const seriesCurrent = useCssVar(currentColorVar, "#2a78d6");
   const seriesPrevious = useCssVar("--series-previous", "#c4c1ba");
@@ -40,6 +44,7 @@ export function PeriodComparisonChart({
   const gridline = useCssVar("--gridline", "#e1e0d9");
   const muted = useCssVar("--text-muted", "#898781");
   const baseline = useCssVar("--baseline", "#c3c2b7");
+  const highlight = useCssVar("--status-serious", "#d03b3b");
   const secondary = useCssVar("--text-secondary", "#52514e");
 
   const data = current.map((row, i) => ({
@@ -77,6 +82,9 @@ export function PeriodComparisonChart({
             )}
           />
           <Legend wrapperStyle={{ fontSize: 12, color: secondary }} />
+          {highlightMonth !== undefined && (
+            <ReferenceLine x={highlightMonth} stroke={highlight} />
+          )}
           <Bar dataKey="前期" fill={seriesPrevious} radius={[4, 4, 0, 0]} />
           <Bar dataKey="今期" fill={seriesCurrent} radius={[4, 4, 0, 0]} />
           <Line

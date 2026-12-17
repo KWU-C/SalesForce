@@ -77,6 +77,7 @@ export default async function Page({ searchParams }: PageProps) {
           <DashboardClient
             progressByCr={progressByCr}
             currentMonth={displayMonth}
+            isCurrentTerm={selectedTerm === actualTerm}
             term={selectedTerm}
             fetchedAt={fetchedAt}
             dataSourceLabel={dataSourceLabel}

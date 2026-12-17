@@ -44,7 +44,7 @@ export function PeriodComparisonChart({
   const gridline = useCssVar("--gridline", "#e1e0d9");
   const muted = useCssVar("--text-muted", "#898781");
   const baseline = useCssVar("--baseline", "#c3c2b7");
-  const highlight = useCssVar("--current-month-line", "#e88f8f");
+  const highlight = useCssVar("--current-month-line", "#d78a69");
   const secondary = useCssVar("--text-secondary", "#52514e");
 
   const data = current.map((row, i) => ({

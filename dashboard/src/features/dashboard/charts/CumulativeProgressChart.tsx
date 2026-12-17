@@ -5,6 +5,7 @@ import {
   AreaChart,
   CartesianGrid,
   Legend,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -22,6 +23,8 @@ interface CumulativeProgressChartProps {
   previous: MonthlyProgress[];
   /** 今期の色に使うCSS変数名（--series-1=受注, --series-2=完了） */
   currentColorVar: "--series-1" | "--series-2";
+  /** 縦の目盛り線を赤で示す月（現在月）。未指定なら表示しない */
+  highlightMonth?: number;
 }
 
 function yenAxisTick(v: number): string {
@@ -34,6 +37,7 @@ export function CumulativeProgressChart({
   current,
   previous,
   currentColorVar,
+  highlightMonth,
 }: CumulativeProgressChartProps) {
   const seriesCurrent = useCssVar(currentColorVar, "#2a78d6");
   const seriesPrevious = useCssVar("--series-previous", "#c4c1ba");
@@ -41,6 +45,7 @@ export function CumulativeProgressChart({
   const gridline = useCssVar("--gridline", "#e1e0d9");
   const muted = useCssVar("--text-muted", "#898781");
   const baseline = useCssVar("--baseline", "#c3c2b7");
+  const highlight = useCssVar("--status-serious", "#d03b3b");
   const secondary = useCssVar("--text-secondary", "#52514e");
 
   const data = buildCumulativeProgress(current, previous);
@@ -93,6 +98,9 @@ export function CumulativeProgressChart({
           />
           {/* 凡例は既定だと名前順に並ぶため、描画順(目標→前期→今期)のまま表示する */}
           <Legend itemSorter={null} wrapperStyle={{ fontSize: 12, color: secondary }} />
+          {highlightMonth !== undefined && (
+            <ReferenceLine x={highlightMonth} stroke={highlight} strokeDasharray="3 3" />
+          )}
           <Area
             type="linear"
             dataKey="target"

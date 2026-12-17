@@ -128,7 +128,7 @@ export function DashboardClient({
   // 当月単月の受注・完了（全タブ共通、ユーザー確定2026-09-14）。累計ではなくその月単体の実績
   const currentMonthOrder = current.order.find((m) => m.month === currentMonth) ?? null;
   const currentMonthCompleted = current.completed.find((m) => m.month === currentMonth) ?? null;
-  // 全社タブの完了グラフ2つで、縦の目盛り線を赤にする月（ユーザー指示2026-12-17）
+  // 全社タブの月別完了・受注累計・完了累計グラフで、縦の目盛り線を赤にする月（ユーザー指示2026-12-17）
   const currentMonthLine = isCurrentTerm ? currentMonth : undefined;
   // 全社タブの当月受注・完了カードに並べるCR別の粗利達成率(ユーザー指示、2026-10-24)。CRはその期の一覧順
   const crRatesFor = (kind: "order" | "completed") =>
@@ -218,6 +218,7 @@ export function DashboardClient({
               current={current.order}
               previous={current.previousOrder}
               currentColorVar="--series-1"
+              highlightMonth={currentMonthLine}
             />
             <CumulativeProgressChart
               title="完了累計：今期／前期／目標"

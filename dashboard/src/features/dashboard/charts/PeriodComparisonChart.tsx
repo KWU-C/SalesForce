@@ -44,7 +44,7 @@ export function PeriodComparisonChart({
   const gridline = useCssVar("--gridline", "#e1e0d9");
   const muted = useCssVar("--text-muted", "#898781");
   const baseline = useCssVar("--baseline", "#c3c2b7");
-  const highlight = useCssVar("--status-serious", "#d03b3b");
+  const highlight = useCssVar("--current-month-line", "#e88f8f");
   const secondary = useCssVar("--text-secondary", "#52514e");
 
   const data = current.map((row, i) => ({
@@ -83,7 +83,7 @@ export function PeriodComparisonChart({
           />
           <Legend wrapperStyle={{ fontSize: 12, color: secondary }} />
           {highlightMonth !== undefined && (
-            <ReferenceLine x={highlightMonth} stroke={highlight} />
+            <ReferenceLine x={highlightMonth} stroke={highlight} shapeRendering="crispEdges" />
           )}
           <Bar dataKey="前期" fill={seriesPrevious} radius={[4, 4, 0, 0]} />
           <Bar dataKey="今期" fill={seriesCurrent} radius={[4, 4, 0, 0]} />
